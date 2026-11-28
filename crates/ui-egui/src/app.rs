@@ -489,7 +489,7 @@ impl DiaryCraftApp {
         let date = today();
         let added = |text: &str| speed_list::add(text, &thought);
         // A conflict copy made by a direct save is shown in the error line, which must stay seen.
-        let mut conflict_copy = false;
+        let mut conflict_copy = None;
         let number = if let Some(page) = self.page.as_mut().filter(|p| p.loaded.date == date) {
             if self.conflict.is_some() {
                 self.error = Some(s.capture_locked.to_owned());
@@ -521,8 +521,9 @@ impl DiaryCraftApp {
                 match diary.save(&loaded, &text, &computer_name(), &stamp()) {
                     Ok(Saved::Written { .. } | Saved::Skipped) => {}
                     Ok(Saved::Conflict { copy, .. }) => {
-                        self.error = Some(format!("{}: {}", s.conflict_title, copy.display()));
-                        conflict_copy = true;
+                        let notice = format!("{}: {}", s.conflict_title, copy.display());
+                        self.error = Some(notice.clone());
+                        conflict_copy = Some(notice);
                     }
                     Err(e) => {
                         self.error = Some(self.lang().describe(&e));
@@ -540,10 +541,18 @@ impl DiaryCraftApp {
             // written first, and the window stays in front if it could not be.
             if !self.prefs.manual_save {
                 self.flush();
+                // A good save of the page on screen clears the error line: the copy's notice
+                // stays, with any error of that save after it.
+                if let Some(notice) = &conflict_copy {
+                    self.error = Some(match self.error.take() {
+                        Some(e) if e != *notice => format!("{notice}\n{e}"),
+                        _ => notice.clone(),
+                    });
+                }
             }
             // A conflict found while saving stays on screen to be settled, and with autosave on
             // so does a page that is still only in memory, kept ones included.
-            if self.conflict.is_none() && !conflict_copy && (self.prefs.manual_save || !self.has_unsaved()) {
+            if self.conflict.is_none() && conflict_copy.is_none() && (self.prefs.manual_save || !self.has_unsaved()) {
                 // Called from another program: back out of the way, so that program is in front again.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }

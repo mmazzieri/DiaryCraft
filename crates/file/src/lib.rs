@@ -616,15 +616,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()?;
         drop(file);
         // A hard link fails when the name is taken, where a rename would replace the file. A file
-        // system without hard links gets the file made only if the name is free, and written then.
-        match fs::hard_link(&tmp, path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
-                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
-                file.write_all(bytes)?;
-                file.sync_all()
-            }
-            other => other,
-        }
+        // system without hard links gets an error, and nothing is put in place.
+        fs::hard_link(&tmp, path)
     })();
     let _ = fs::remove_file(&tmp);
     result.map_err(|source| Error::Io { path: path.to_owned(), source })

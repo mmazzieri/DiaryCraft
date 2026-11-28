@@ -336,7 +336,10 @@ impl DiaryCraftApp {
     fn unsaved_after_flush(&self) -> bool {
         !self.prefs.manual_save
             && self.diary.is_some()
-            && (self.dirty_since.is_some() || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some()))
+            && (self.dirty_since.is_some()
+                || !self.drafts.is_empty()
+                || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some())
+                || self.unsaved_note_drafts().next().is_some())
     }
 
     /// Leaves now, or asks first when autosave is off and something is not saved.
@@ -385,6 +388,9 @@ impl DiaryCraftApp {
     fn open(&mut self, path: &Path) {
         self.flush();
         self.flush_note();
+        if !self.prefs.manual_save {
+            self.save_note_drafts();
+        }
         if self.unsaved_after_flush() {
             return;
         }
@@ -413,6 +419,9 @@ impl DiaryCraftApp {
     fn close_diary(&mut self) {
         self.flush();
         self.flush_note();
+        if !self.prefs.manual_save {
+            self.save_note_drafts();
+        }
         if self.unsaved_after_flush() {
             return;
         }

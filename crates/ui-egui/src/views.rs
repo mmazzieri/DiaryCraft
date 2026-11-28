@@ -58,9 +58,13 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
                 });
             });
             let mut shortcut = !app.prefs.no_global_shortcut;
-            let label = format!("{} ({})", s.global_shortcut, crate::hotkey::label());
+            let label = format!("{} ({})", s.global_shortcut, app.prefs.shortcut.label());
             if ui.checkbox(&mut shortcut, label).on_hover_text(s.global_shortcut_hint).changed() {
                 app.actions.push(Action::SetGlobalShortcut(shortcut));
+            }
+            if ui.button(s.change_shortcut).clicked() {
+                app.actions.push(Action::RecordShortcut);
+                ui.close();
             }
             ui.separator();
             if ui.button(s.quit).clicked() {
@@ -85,7 +89,12 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
         if std::mem::take(&mut app.focus_thought) {
             r.request_focus();
         }
-        if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
+        let enter = ui.input(|i| i.key_pressed(egui::Key::Enter));
+        if r.lost_focus() && !enter {
+            // The owner went on working here: the window stays in front after the thought.
+            app.summoned = false;
+        }
+        if r.lost_focus() && enter {
             app.actions.push(Action::Capture);
             // Ready for the next thought.
             r.request_focus();
@@ -415,6 +424,49 @@ pub fn unsaved_window(ctx: &egui::Context, app: &mut DiaryCraftApp) {
             }
             if ui.button(s.cancel).clicked() {
                 app.actions.push(Action::CancelLeave);
+            }
+        });
+    });
+}
+
+/// File › Change shortcut…: waits for the combination pressed, then uses it.
+pub fn shortcut_window(ctx: &egui::Context, app: &mut DiaryCraftApp) {
+    let s = app.strings();
+    let Some(candidate) = &mut app.recording else { return };
+    let pressed = ctx.input(|i| {
+        i.events.iter().rev().find_map(|e| match e {
+            egui::Event::Key { key, pressed: true, modifiers, .. } if *key != egui::Key::Escape => {
+                crate::hotkey::Combo::pressed(*modifiers, *key)
+            }
+            _ => None,
+        })
+    });
+    if pressed.is_some() {
+        *candidate = pressed;
+    }
+    let chosen = candidate.clone();
+    if ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
+        app.actions.push(Action::CancelRecording);
+    }
+    egui::Modal::new(egui::Id::unique("shortcut")).show(ctx, |ui| {
+        ui.set_max_width(420.0);
+        ui.heading(s.change_shortcut_title);
+        ui.label(s.change_shortcut_body);
+        ui.add_space(8.0);
+        let shown = chosen.as_ref().map(crate::hotkey::Combo::label).unwrap_or_else(|| "…".to_owned());
+        ui.label(egui::RichText::new(shown).heading().strong());
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            if ui.add_enabled(chosen.is_some(), egui::Button::new(s.use_shortcut)).clicked()
+                && let Some(combo) = chosen.clone()
+            {
+                app.actions.push(Action::SetShortcut(combo));
+            }
+            if ui.button(s.default_shortcut).clicked() {
+                app.actions.push(Action::SetShortcut(crate::hotkey::Combo::default()));
+            }
+            if ui.button(s.cancel).clicked() {
+                app.actions.push(Action::CancelRecording);
             }
         });
     });

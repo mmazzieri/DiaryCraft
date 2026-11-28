@@ -533,8 +533,15 @@ impl DiaryCraftApp {
         self.thought.clear();
         self.notice = Some((format!("{} {number}", s.captured), 0.0));
         if std::mem::take(&mut self.summoned) {
-            // Called from another program: back out of the way, and that program is in front again.
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            // A minimised window may not draw, and autosave runs while drawing: the thought is
+            // written first, and the window stays in front if it could not be.
+            if !self.prefs.manual_save {
+                self.flush();
+            }
+            if self.prefs.manual_save || self.dirty_since.is_none() {
+                // Called from another program: back out of the way, so that program is in front again.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
         }
     }
 

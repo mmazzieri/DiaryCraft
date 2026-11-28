@@ -42,6 +42,9 @@ pub struct Prefs {
     pub manual_save: bool,
     /// Light or dark colours, or those of the system (the default).
     pub theme: Theme,
+    /// The shortcut from any program (Ctrl+Alt+D) is turned off on this computer. Off by
+    /// default, so the shortcut is on.
+    pub no_global_shortcut: bool,
 }
 
 /// The colours of the window: those of the system, or always light or dark.
@@ -106,6 +109,8 @@ pub enum Action {
     SetLang(Lang),
     SetTheme(Theme),
     SetWeekStart(WeekStart),
+    /// Turns the shortcut from any program on or off.
+    SetGlobalShortcut(bool),
     Search,
     /// Adds what the quick field holds to today's speed list.
     Capture,
@@ -149,6 +154,9 @@ pub struct DiaryCraftApp {
     seen: Option<Option<Fingerprint>>,
     /// The system's language, read once at start.
     system_lang: Lang,
+    hotkey: crate::hotkey::Hotkey,
+    /// The shortcut from any program was pressed: the quick field takes the cursor.
+    pub focus_thought: bool,
 }
 
 pub fn today() -> NaiveDate {
@@ -192,12 +200,24 @@ impl DiaryCraftApp {
             last_scan: 0.0,
             seen: None,
             system_lang: Lang::from_system(),
+            hotkey: crate::hotkey::Hotkey::new(&cc.egui_ctx),
+            focus_thought: false,
         };
         cc.egui_ctx.set_theme(app.prefs.theme.preference());
+        app.set_global_shortcut(!app.prefs.no_global_shortcut);
         if let Some(path) = open.or_else(|| app.prefs.last.clone()) {
             app.open(&path);
         }
         app
+    }
+
+    /// Registers or drops the shortcut from any program, and says so when the system refuses it.
+    fn set_global_shortcut(&mut self, on: bool) {
+        self.prefs.no_global_shortcut = !on;
+        if !self.hotkey.set(on) {
+            let s = self.strings();
+            self.notice = Some((format!("{} ({})", s.shortcut_refused, crate::hotkey::label()), 0.0));
+        }
     }
 
     pub fn strings(&self) -> &'static Strings {
@@ -584,6 +604,7 @@ impl DiaryCraftApp {
                         self.error = Some(self.lang().describe(&e));
                     }
                 }
+                Action::SetGlobalShortcut(on) => self.set_global_shortcut(on),
                 Action::Search => self.run_search(),
                 Action::Capture => self.capture(),
                 Action::Save => self.save_all(),
@@ -654,6 +675,13 @@ impl eframe::App for DiaryCraftApp {
         {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.leaving = Some(Leave::Quit);
+        }
+        if self.hotkey.take_pressed() {
+            // From another program: the window comes to the front, ready for a quick thought.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.focus_thought = true;
         }
         self.tick(time);
         ctx.request_repaint_after(Duration::from_millis(500));

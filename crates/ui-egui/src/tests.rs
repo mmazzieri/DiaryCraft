@@ -61,3 +61,14 @@ fn theme_follows_the_system_until_chosen() {
     prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
     assert_eq!(prefs.theme, Theme::Dark);
 }
+
+#[test]
+fn shortcut_from_any_program_is_on_until_turned_off() {
+    use crate::app::Prefs;
+    // Preferences saved before the shortcut existed have it on.
+    let old: Prefs = serde_json::from_str(r#"{"preview":true}"#).unwrap();
+    assert!(!old.no_global_shortcut);
+    let off = Prefs { no_global_shortcut: true, ..Prefs::default() };
+    let back: Prefs = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+    assert!(back.no_global_shortcut);
+}

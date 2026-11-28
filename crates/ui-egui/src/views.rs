@@ -57,6 +57,11 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
                     }
                 });
             });
+            let mut shortcut = !app.prefs.no_global_shortcut;
+            let label = format!("{} ({})", s.global_shortcut, crate::hotkey::label());
+            if ui.checkbox(&mut shortcut, label).on_hover_text(s.global_shortcut_hint).changed() {
+                app.actions.push(Action::SetGlobalShortcut(shortcut));
+            }
             ui.separator();
             if ui.button(s.quit).clicked() {
                 app.actions.push(Action::Quit);
@@ -77,6 +82,9 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
         let r = ui
             .add(egui::TextEdit::singleline(&mut app.thought).hint_text(s.capture_hint).desired_width(320.0))
             .on_hover_text(s.capture_tip);
+        if std::mem::take(&mut app.focus_thought) {
+            r.request_focus();
+        }
         if r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)) {
             app.actions.push(Action::Capture);
             // Ready for the next thought.

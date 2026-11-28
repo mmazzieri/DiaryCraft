@@ -414,6 +414,12 @@ impl Diary {
             return Ok(Made { name: existing, created: false });
         }
         let dir = self.subjects_dir().join(&name);
+        // Something of that name that is not a folder, a link above all, is never followed: the
+        // page would be written wherever it leads.
+        if fs::symlink_metadata(&dir).is_ok() {
+            let source = io::Error::new(io::ErrorKind::AlreadyExists, "something else has this name");
+            return Err(Error::Io { path: dir, source });
+        }
         fs::create_dir_all(&dir).map_err(io_err(&dir))?;
         let pp = dir.join(subject::file_name(subject::PP));
         write_new(&pp, page(&name).as_bytes())?;
@@ -423,14 +429,22 @@ impl Diary {
     /// The notes of a subject: the purpose and principles page first, then the others by name.
     /// Conflict copies are among them, so that their text is not out of sight.
     pub fn notes(&self, subject_name: &str) -> Result<Vec<String>> {
+        Ok(self.note_files(subject_name)?.into_iter().map(|(note, _)| note).collect())
+    }
+
+    /// The notes of a subject with their files, as they are named on disk (`Roses.MD` too).
+    fn note_files(&self, subject_name: &str) -> Result<Vec<(String, PathBuf)>> {
         let dir = self.subject_dir(subject_name)?;
         let list = fs::read_dir(&dir).map_err(io_err(&dir))?;
-        let mut notes: Vec<String> = list
+        let mut notes: Vec<(String, PathBuf)> = list
             .flatten()
             .filter(|i| i.file_type().is_ok_and(|t| t.is_file()))
-            .filter_map(|i| i.file_name().to_str().and_then(subject::note_of).map(str::to_owned))
+            .filter_map(|i| {
+                let note = i.file_name().to_str().and_then(subject::note_of).map(str::to_owned)?;
+                Some((note, i.path()))
+            })
             .collect();
-        notes.sort_by_key(|n| (n != subject::PP, n.to_lowercase(), n.clone()));
+        notes.sort_by_key(|(n, _)| (n != subject::PP, n.to_lowercase(), n.clone()));
         Ok(notes)
     }
 
@@ -445,9 +459,10 @@ impl Diary {
     pub fn note_path(&self, subject_name: &str, note: &str) -> Result<PathBuf> {
         subject::check(note).map_err(|reason| Error::BadName { name: note.to_owned(), reason })?;
         let dir = self.subject_dir(subject_name)?;
-        // A note in another case is the same note on a system that ignores case.
-        let existing = self.notes(subject_name)?.into_iter().find(|n| subject::same(n, note));
-        Ok(dir.join(subject::file_name(existing.as_deref().unwrap_or(note))))
+        // A note in another case is the same note on a system that ignores case, and a note found
+        // on disk keeps its file as it is named there.
+        let existing = self.note_files(subject_name)?.into_iter().find(|(n, _)| subject::same(n, note));
+        Ok(existing.map(|(_, path)| path).unwrap_or_else(|| dir.join(subject::file_name(note))))
     }
 
     /// Reads a note of a subject; a note without a file reads as empty.
@@ -601,9 +616,13 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         file.sync_all()?;
         drop(file);
         // A hard link fails when the name is taken, where a rename would replace the file. A file
-        // system without hard links gets the rename, once the name is seen to be free.
+        // system without hard links gets the file made only if the name is free, and written then.
         match fs::hard_link(&tmp, path) {
-            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && !path.exists() => fs::rename(&tmp, path),
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists => {
+                let mut file = fs::OpenOptions::new().write(true).create_new(true).open(path)?;
+                file.write_all(bytes)?;
+                file.sync_all()
+            }
             other => other,
         }
     })();

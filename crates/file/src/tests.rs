@@ -256,7 +256,7 @@ fn the_first_day_of_the_week_keeps_what_another_computer_wrote() {
 }
 
 mod subjects {
-    use super::super::{Diary, Error, NoteSaved};
+    use super::super::{Diary, Error, Note, NoteSaved};
     use diarycraft_engine::subject::{ENGLISH, PP};
     use std::fs;
 
@@ -345,5 +345,53 @@ mod subjects {
         };
         assert_ne!(copy, second);
         assert_eq!(fs::read_to_string(&copy).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_note_keeps_its_file_as_named_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let upper = dir.path().join("subjects/Garden/Roses.MD");
+        fs::write(&upper, "From another program.\n").unwrap();
+        let note = diary.read_note("Garden", "roses").unwrap();
+        assert_eq!(note.text, "From another program.\n");
+        assert!(matches!(diary.save_note(&note, "Mine.\n", "PC", "1").unwrap(), NoteSaved::Written { .. }));
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "Mine.\n");
+        assert_eq!(diary.notes("Garden").unwrap(), [PP, "Roses"]);
+    }
+
+    #[test]
+    fn hidden_names_are_refused_and_long_notes_keep_their_conflict_copy_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        assert!(matches!(diary.read_note("Garden", ".draft"), Err(Error::BadName { .. })));
+        assert!(matches!(diary.create_subject(".hidden", page), Err(Error::BadName { .. })));
+        let long = "n".repeat(64);
+        let note = diary.read_note("Garden", &long).unwrap();
+        diary.save_note(&note, "first", "PC", "1").unwrap();
+        let note = Note { base: None, ..diary.read_note("Garden", &long).unwrap() };
+        let NoteSaved::Conflict { copy, .. } =
+            diary.save_note(&note, "second", "A very long computer name indeed", "20261128-235959-12").unwrap()
+        else {
+            panic!("expected a conflict");
+        };
+        let listed = diary.notes("Garden").unwrap();
+        let name = copy.file_stem().unwrap().to_str().unwrap();
+        assert!(listed.iter().any(|n| n == name), "{name} not in {listed:?}");
+        assert_eq!(diary.read_note("Garden", name).unwrap().text, "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_subjects_folder_is_never_followed_to_make_a_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("subjects")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("subjects/Link")).unwrap();
+        assert!(diary.create_subject("Link", page).is_err());
+        assert!(!outside.path().join("P&P.md").exists());
     }
 }

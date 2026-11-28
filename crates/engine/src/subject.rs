@@ -30,7 +30,7 @@ pub enum BadName {
     TooLong,
     /// A character that a file system or a sync client does not take.
     Character(char),
-    /// `.` or `..`, or a name ending with a dot, which Windows drops.
+    /// A name starting with a dot, hidden on most systems, or ending with one, which Windows drops.
     Dots,
     /// Blanks at the start or the end, which some systems drop.
     Blanks,
@@ -45,7 +45,7 @@ impl std::fmt::Display for BadName {
             BadName::TooLong => write!(f, "the name is longer than {MAX_NAME} characters"),
             BadName::Character(c) if c.is_control() => write!(f, "the name holds a control character"),
             BadName::Character(c) => write!(f, "the name holds {c:?}, which file names cannot hold"),
-            BadName::Dots => write!(f, "the name cannot end with a dot"),
+            BadName::Dots => write!(f, "the name cannot start or end with a dot"),
             BadName::Blanks => write!(f, "the name cannot start or end with a blank"),
             BadName::Reserved => write!(f, "the name is kept by Windows for a device"),
         }
@@ -74,7 +74,7 @@ pub fn check(name: &str) -> Result<(), BadName> {
     {
         return Err(BadName::Character(c));
     }
-    if name.ends_with('.') {
+    if name.starts_with('.') || name.ends_with('.') {
         return Err(BadName::Dots);
     }
     if name.trim() != name {
@@ -112,6 +112,11 @@ pub fn is_conflict_copy(note: &str) -> bool {
     note.ends_with(')') && note.contains(" (conflict ")
 }
 
+/// Longest computer name and time stamp in a conflict copy's name, so that the note's name keeps
+/// some of its characters.
+const LABEL: usize = 20;
+const STAMP: usize = 24;
+
 /// Name of the copy written when a note changed on disk while it was edited.
 pub fn conflict_name(note: &str, label: &str, stamp: &str) -> String {
     let clean: String = label
@@ -121,11 +126,13 @@ pub fn conflict_name(note: &str, label: &str, stamp: &str) -> String {
         .collect::<String>()
         .trim()
         .to_owned();
-    let label = if clean.is_empty() { "DiaryCraft".to_owned() } else { clean };
-    let stamp: String = stamp.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').take(40).collect();
-    // The note's name is cut so that the copy's name is not much longer than a note's own.
-    let note: String = note.chars().take(MAX_NAME).collect();
-    file_name(&format!("{note} (conflict {label} {stamp})"))
+    let label: String = if clean.is_empty() { "DiaryCraft".to_owned() } else { clean.chars().take(LABEL).collect() };
+    let stamp: String = stamp.chars().filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_').take(STAMP).collect();
+    let suffix = format!(" (conflict {} {stamp})", label.trim_end());
+    // The note's name is cut so that the whole copy's name is a note's name too, and is listed.
+    let room = MAX_NAME.saturating_sub(suffix.chars().count());
+    let note: String = note.chars().take(room).collect::<String>().trim_end().to_owned();
+    file_name(&format!("{note}{suffix}"))
 }
 
 /// Headings of the purpose and principles page, in the language of whoever makes the subject.

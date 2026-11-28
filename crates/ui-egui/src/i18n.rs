@@ -82,7 +82,7 @@ fn bad_name_it(reason: diarycraft_engine::subject::BadName) -> String {
         BadName::TooLong => format!("il nome supera i {MAX_NAME} caratteri"),
         BadName::Character(c) if c.is_control() => "il nome contiene un carattere di controllo".into(),
         BadName::Character(c) => format!("il nome contiene «{c}», che i nomi dei file non ammettono"),
-        BadName::Dots => "il nome non può finire con un punto".into(),
+        BadName::Dots => "il nome non può cominciare o finire con un punto".into(),
         BadName::Blanks => "il nome non può cominciare o finire con uno spazio".into(),
         BadName::Reserved => "Windows riserva questo nome a un dispositivo".into(),
     }

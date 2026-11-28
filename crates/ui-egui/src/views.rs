@@ -598,9 +598,11 @@ pub fn note(ui: &mut egui::Ui, app: &mut DiaryCraftApp, time: f64) {
         let job = crate::markdown::layout_job(ui, buf.as_str(), wrap_width);
         ui.fonts_mut(|f| f.layout_job(job))
     };
+    // Each note has its own undo history: an undo never brings back another note's text.
+    let key = open.key();
     egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
         let edit = egui::TextEdit::multiline(&mut open.text)
-            .id_salt("note")
+            .id_salt(("note", key))
             .layouter(&mut layouter)
             .desired_width(f32::INFINITY)
             .desired_rows(24)

@@ -315,7 +315,7 @@ impl DiaryCraftApp {
         self.dirty_since.is_some()
             || !self.drafts.is_empty()
             || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some())
-            || !self.note_drafts.is_empty()
+            || self.unsaved_note_drafts().next().is_some()
     }
 
     /// The days with unsaved changes, the one on screen included.
@@ -328,6 +328,15 @@ impl DiaryCraftApp {
         }
         days.sort();
         days
+    }
+
+    /// With autosave on, a page or a note that could not be written: the diary stays open with
+    /// it, and the error on screen, so the text is not lost. With autosave off the owner has
+    /// already said what to do with what is unsaved.
+    fn unsaved_after_flush(&self) -> bool {
+        !self.prefs.manual_save
+            && self.diary.is_some()
+            && (self.dirty_since.is_some() || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some()))
     }
 
     /// Leaves now, or asks first when autosave is off and something is not saved.
@@ -376,6 +385,9 @@ impl DiaryCraftApp {
     fn open(&mut self, path: &Path) {
         self.flush();
         self.flush_note();
+        if self.unsaved_after_flush() {
+            return;
+        }
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
@@ -401,6 +413,9 @@ impl DiaryCraftApp {
     fn close_diary(&mut self) {
         self.flush();
         self.flush_note();
+        if self.unsaved_after_flush() {
+            return;
+        }
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
@@ -524,7 +539,7 @@ impl DiaryCraftApp {
                 self.flush_note();
             }
             // Autosave was turned back on with pages kept from before.
-            if !self.drafts.is_empty() || !self.note_drafts.is_empty() {
+            if !self.drafts.is_empty() || self.unsaved_note_drafts().next().is_some() {
                 self.save_all();
             }
         }

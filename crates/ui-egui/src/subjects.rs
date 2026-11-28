@@ -106,13 +106,13 @@ impl DiaryCraftApp {
         let Some(diary) = &self.diary else { return };
         let key = (subject_name.to_lowercase(), note.to_lowercase());
         if let Some(mut kept) = self.note_drafts.remove(&key) {
-            kept.notes = diary.notes(&kept.note.subject).unwrap_or_else(|_| kept.notes.clone());
+            kept.notes = self.notes_of(&kept.note.subject).unwrap_or_else(|| kept.notes.clone());
             self.note = Some(kept);
             return;
         }
         match diary.read_note(subject_name, note) {
             Ok(read) => {
-                let notes = diary.notes(&read.subject).unwrap_or_default();
+                let notes = self.notes_of(&read.subject).unwrap_or_default();
                 self.note = Some(NotePage {
                     seen: Some(read.base),
                     text: read.text.clone(),
@@ -124,6 +124,19 @@ impl DiaryCraftApp {
             }
             Err(e) => self.error = Some(lang.describe(&e)),
         }
+    }
+
+    /// The notes of a subject for the list above the editor: those on disk and those kept unsaved
+    /// that have no file yet. `None` when the folder cannot be read.
+    pub fn notes_of(&self, subject_name: &str) -> Option<Vec<String>> {
+        let mut notes = self.diary.as_ref()?.notes(subject_name).ok()?;
+        for kept in self.note_drafts.values().filter(|k| subject::same(&k.note.subject, subject_name)) {
+            if !notes.iter().any(|n| subject::same(n, &kept.note.name)) {
+                notes.push(kept.note.name.clone());
+            }
+        }
+        notes.sort_by_key(|n| (n != subject::PP, n.to_lowercase(), n.clone()));
+        Some(notes)
     }
 
     /// Closes the note on screen: written first with autosave on, kept unsaved with it off. A
@@ -177,15 +190,24 @@ impl DiaryCraftApp {
     }
 
     /// Writes the kept notes, as Save does for the kept days. A kept note that changed on disk
-    /// comes back on screen with its conflict, if the screen is free, else stays kept.
+    /// keeps its conflict to be settled: on screen if the screen is free, else when it is opened
+    /// again. A conflict not yet settled is not saved again.
     pub fn save_note_drafts(&mut self) {
         let lang = self.lang();
         let Some(diary) = &self.diary else { return };
-        for (key, kept) in std::mem::take(&mut self.note_drafts) {
+        for (key, mut kept) in std::mem::take(&mut self.note_drafts) {
+            if kept.conflict.is_some() {
+                self.note_drafts.insert(key, kept);
+                continue;
+            }
             match diary.save_note(&kept.note, &kept.text, &computer_name(), &stamp()) {
                 Ok(NoteSaved::Written { .. } | NoteSaved::Skipped) => {}
-                Ok(NoteSaved::Conflict { copy, .. }) => {
+                Ok(NoteSaved::Conflict { copy, disk }) => {
                     self.error = Some(format!("{}: {}", lang.strings().conflict_title, copy.display()));
+                    kept.seen = Some(disk.base);
+                    kept.conflict = Some((copy, disk));
+                    kept.dirty_since = None;
+                    self.note_drafts.insert(key, kept);
                 }
                 Err(e) => {
                     self.error = Some(lang.describe(&e));
@@ -193,6 +215,16 @@ impl DiaryCraftApp {
                 }
             }
         }
+        if self.note.is_none()
+            && let Some(key) = self.note_drafts.iter().find(|(_, k)| k.conflict.is_some()).map(|(k, _)| k.clone())
+        {
+            self.note = self.note_drafts.remove(&key);
+        }
+    }
+
+    /// Kept notes whose text is not on disk: those with a conflict have it in their copy.
+    pub fn unsaved_note_drafts(&self) -> impl Iterator<Item = &NotePage> {
+        self.note_drafts.values().filter(|k| k.conflict.is_none())
     }
 
     /// Reloads the note on screen if its file changed on disk and the editor has nothing unsaved.
@@ -239,7 +271,7 @@ impl DiaryCraftApp {
     pub fn unsaved_notes(&self) -> Vec<String> {
         let pp = self.strings().pp_name;
         let shown = |n: &NotePage| format!("{} › {}", n.note.subject, n.title(pp));
-        let mut list: Vec<String> = self.note_drafts.values().map(shown).collect();
+        let mut list: Vec<String> = self.unsaved_note_drafts().map(shown).collect();
         if let Some(open) = self.note.as_ref().filter(|n| n.dirty_since.is_some()) {
             list.push(shown(open));
         }

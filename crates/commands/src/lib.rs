@@ -282,6 +282,12 @@ impl Session {
             }
             Command::SubjectCreate { name } => {
                 self.check(&self.diary.subjects_dir(), Access::Write)?;
+                // Where the folder and its page would go, followed through any link on the way.
+                if let Ok(clean) = subject::name(&name) {
+                    let dir = self.diary.subjects_dir().join(&clean);
+                    self.check(&dir, Access::Write)?;
+                    self.check(&dir.join(subject::file_name(subject::PP)), Access::Write)?;
+                }
                 let made = self.diary.create_subject(&name, |n| subject::ENGLISH.page(n))?;
                 Ok(json!({"name": made.name, "created": made.created, "page": subject::PP}))
             }

@@ -434,6 +434,10 @@ mod subject {
         let copy = conflict_name("Roses", "PC/../x", "2026 11:24");
         assert_eq!(note_of(&copy).map(is_conflict_copy), Some(true));
         assert!(!is_conflict_copy("Roses"));
+        // However long the note and the computer's name, the copy's name is a note's name.
+        let long = conflict_name(&"n".repeat(64), &"PC".repeat(40), "20261128-235959-999");
+        assert!(note_of(&long).is_some_and(is_conflict_copy), "{long}");
+        assert_eq!(check(".draft"), Err(BadName::Dots));
     }
 
     #[test]

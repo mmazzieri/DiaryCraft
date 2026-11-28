@@ -184,4 +184,40 @@ mod subjects {
         assert!(app.note.is_none());
         assert!(!dir.path().join("subjects").exists());
     }
+
+    #[test]
+    fn with_autosave_off_a_new_note_not_yet_saved_stays_in_the_list() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = made(dir.path(), true);
+        app.new_note = "Roses".into();
+        app.act([Action::MakeNote]);
+        let open = app.note.as_mut().unwrap();
+        open.text = "Prune.\n".into();
+        open.dirty_since = Some(0.0);
+        app.act([Action::OpenNote(diarycraft_engine::subject::PP.into())]);
+        let notes = &app.note.as_ref().unwrap().notes;
+        assert!(notes.iter().any(|n| n == "Roses"), "{notes:?}");
+    }
+
+    #[test]
+    fn a_kept_note_changed_on_disk_keeps_its_conflict_to_settle() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = made(dir.path(), true);
+        let open = app.note.as_mut().unwrap();
+        open.text = "Mine.\n".into();
+        open.dirty_since = Some(0.0);
+        app.act([Action::BackToDays]);
+        fs::write(pp(dir.path()), "From the other computer.\n").unwrap();
+        app.act([Action::Save]);
+        assert_eq!(fs::read_to_string(pp(dir.path())).unwrap(), "From the other computer.\n");
+        // The screen was free: the note is back with its conflict, and saving again does not
+        // make another copy.
+        assert!(app.note.as_ref().is_some_and(|n| n.conflict.is_some()));
+        app.act([Action::Save]);
+        assert_eq!(fs::read_dir(dir.path().join("subjects/Garden")).unwrap().count(), 2);
+        assert!(!app.has_unsaved());
+        // Keeping mine writes it over the version now on disk, as for a day.
+        app.act([Action::NoteKeepMine]);
+        assert_eq!(fs::read_to_string(pp(dir.path())).unwrap(), "Mine.\n");
+    }
 }

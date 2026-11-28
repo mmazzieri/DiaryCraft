@@ -292,6 +292,10 @@ mod subjects {
         assert_eq!(again.name, "Books");
         assert_eq!(fs::read_to_string(&pp).unwrap(), "mine");
         assert_eq!(diary.subjects().unwrap().len(), 1);
+        // A subject left without its page gets it when it is made again.
+        fs::create_dir_all(dir.path().join("subjects/Empty")).unwrap();
+        assert!(!diary.create_subject("empty", page).unwrap().created);
+        assert!(dir.path().join("subjects/Empty/P&P.md").is_file());
     }
 
     #[test]

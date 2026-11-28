@@ -411,6 +411,12 @@ impl Diary {
     pub fn create_subject(&self, typed: &str, page: impl FnOnce(&str) -> String) -> Result<Made> {
         let name = subject::name(typed).map_err(|reason| Error::BadName { name: typed.to_owned(), reason })?;
         if let Some(existing) = self.find_subject(&name)? {
+            // A subject whose page could not be written the first time gets it now; a page that
+            // is there is left as it is.
+            let pp = self.subjects_dir().join(&existing).join(subject::file_name(subject::PP));
+            if fs::symlink_metadata(&pp).is_err() {
+                write_new(&pp, page(&existing).as_bytes())?;
+            }
             return Ok(Made { name: existing, created: false });
         }
         let dir = self.subjects_dir().join(&name);
@@ -600,6 +606,16 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         let _ = fs::remove_file(&tmp);
         return Err(Error::Io { path: path.to_owned(), source });
     }
+    sync_dir(dir)
+}
+
+/// Makes a new name in a folder last through a power cut: on Unix the folder itself is written
+/// out. Windows has no such step for folders.
+fn sync_dir(dir: &Path) -> Result<()> {
+    #[cfg(unix)]
+    fs::File::open(dir).and_then(|d| d.sync_all()).map_err(io_err(dir))?;
+    #[cfg(not(unix))]
+    let _ = dir;
     Ok(())
 }
 
@@ -620,7 +636,8 @@ fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
         fs::hard_link(&tmp, path)
     })();
     let _ = fs::remove_file(&tmp);
-    result.map_err(|source| Error::Io { path: path.to_owned(), source })
+    result.map_err(|source| Error::Io { path: path.to_owned(), source })?;
+    sync_dir(dir)
 }
 
 #[cfg(test)]

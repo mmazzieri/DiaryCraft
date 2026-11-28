@@ -488,6 +488,8 @@ impl DiaryCraftApp {
         let s = self.strings();
         let date = today();
         let added = |text: &str| speed_list::add(text, &thought);
+        // A conflict copy made by a direct save is shown in the error line, which must stay seen.
+        let mut conflict_copy = false;
         let number = if let Some(page) = self.page.as_mut().filter(|p| p.loaded.date == date) {
             if self.conflict.is_some() {
                 self.error = Some(s.capture_locked.to_owned());
@@ -520,6 +522,7 @@ impl DiaryCraftApp {
                     Ok(Saved::Written { .. } | Saved::Skipped) => {}
                     Ok(Saved::Conflict { copy, .. }) => {
                         self.error = Some(format!("{}: {}", s.conflict_title, copy.display()));
+                        conflict_copy = true;
                     }
                     Err(e) => {
                         self.error = Some(self.lang().describe(&e));
@@ -538,8 +541,9 @@ impl DiaryCraftApp {
             if !self.prefs.manual_save {
                 self.flush();
             }
-            // A conflict found while saving stays on screen to be settled.
-            if self.conflict.is_none() && (self.prefs.manual_save || self.dirty_since.is_none()) {
+            // A conflict found while saving stays on screen to be settled, and with autosave on
+            // so does a page that is still only in memory, kept ones included.
+            if self.conflict.is_none() && !conflict_copy && (self.prefs.manual_save || !self.has_unsaved()) {
                 // Called from another program: back out of the way, so that program is in front again.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }

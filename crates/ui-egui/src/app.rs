@@ -538,7 +538,8 @@ impl DiaryCraftApp {
             if !self.prefs.manual_save {
                 self.flush();
             }
-            if self.prefs.manual_save || self.dirty_since.is_none() {
+            // A conflict found while saving stays on screen to be settled.
+            if self.conflict.is_none() && (self.prefs.manual_save || self.dirty_since.is_none()) {
                 // Called from another program: back out of the way, so that program is in front again.
                 ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
             }

@@ -16,7 +16,7 @@
 mod encoding;
 
 use chrono::NaiveDate;
-use diarycraft_engine::layout;
+use diarycraft_engine::{layout, subject};
 use diarycraft_model::{DiaryConfig, EntryRef, FORMAT_VERSION, Layout, WeekStart};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -44,6 +44,10 @@ pub enum Error {
     TooNew { found: u32 },
     #[error("{path}: the entry is larger than {MAX_ENTRY_BYTES} bytes and is not opened")]
     TooLarge { path: PathBuf },
+    #[error("{name:?}: {reason}")]
+    BadName { name: String, reason: subject::BadName },
+    #[error("there is no subject {0:?}")]
+    NoSubject(String),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -103,6 +107,40 @@ pub enum Saved {
     /// The file changed on disk since it was read. It was left as it is and the editor's text
     /// was written to `copy`; `disk` is what the file holds now.
     Conflict { copy: PathBuf, disk: Loaded },
+}
+
+/// A note of a subject as read from disk, with what is needed to write it back safely.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// The subject's folder name, as it is on disk.
+    pub subject: String,
+    /// The note's name, without the extension; [`subject::PP`] for the purpose and principles page.
+    pub name: String,
+    pub text: String,
+    /// The version on disk the text comes from; `None` when the note has no file yet.
+    pub base: Option<Fingerprint>,
+    pub path: PathBuf,
+}
+
+/// What happened to the save of a note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum NoteSaved {
+    /// The text is on disk; `base` is the new version to compare with at the next save.
+    Written { base: Fingerprint },
+    /// Nothing to write: the text is blank and the note has no file.
+    Skipped,
+    /// The note changed on disk since it was read. It was left as it is and the editor's text
+    /// was written to `copy`, beside it; `disk` is what the note holds now.
+    Conflict { copy: PathBuf, disk: Note },
+}
+
+/// A subject made, or found already there.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Made {
+    /// The folder name on disk: the existing one when a subject of that name, in any case, was
+    /// already there.
+    pub name: String,
+    pub created: bool,
 }
 
 /// A diary folder.
@@ -345,6 +383,110 @@ impl Diary {
         fs::copy(source, &target).map_err(io_err(source))?;
         Ok(target)
     }
+    /// The folder of the subjects.
+    pub fn subjects_dir(&self) -> PathBuf {
+        self.root.join(subject::DIR)
+    }
+
+    /// The subjects, by name ignoring case. Folders with names DiaryCraft could not have written
+    /// are left out.
+    pub fn subjects(&self) -> Result<Vec<String>> {
+        let dir = self.subjects_dir();
+        if !dir.is_dir() {
+            return Ok(Vec::new());
+        }
+        let mut names: Vec<String> =
+            dirs(&dir)?.into_iter().map(|(name, _)| name).filter(|n| subject::check(n).is_ok()).collect();
+        names.sort_by_key(|n| (n.to_lowercase(), n.clone()));
+        Ok(names)
+    }
+
+    /// The subject of that name on disk, matched ignoring case.
+    pub fn find_subject(&self, name: &str) -> Result<Option<String>> {
+        Ok(self.subjects()?.into_iter().find(|n| subject::same(n, name)))
+    }
+
+    /// Makes a subject with its purpose and principles page, written with `page`. A subject of
+    /// that name, in any case, is not made again and its files are left as they are.
+    pub fn create_subject(&self, typed: &str, page: impl FnOnce(&str) -> String) -> Result<Made> {
+        let name = subject::name(typed).map_err(|reason| Error::BadName { name: typed.to_owned(), reason })?;
+        if let Some(existing) = self.find_subject(&name)? {
+            return Ok(Made { name: existing, created: false });
+        }
+        let dir = self.subjects_dir().join(&name);
+        fs::create_dir_all(&dir).map_err(io_err(&dir))?;
+        let pp = dir.join(subject::file_name(subject::PP));
+        write_new(&pp, page(&name).as_bytes())?;
+        Ok(Made { name, created: true })
+    }
+
+    /// The notes of a subject: the purpose and principles page first, then the others by name.
+    /// Conflict copies are among them, so that their text is not out of sight.
+    pub fn notes(&self, subject_name: &str) -> Result<Vec<String>> {
+        let dir = self.subject_dir(subject_name)?;
+        let list = fs::read_dir(&dir).map_err(io_err(&dir))?;
+        let mut notes: Vec<String> = list
+            .flatten()
+            .filter(|i| i.file_type().is_ok_and(|t| t.is_file()))
+            .filter_map(|i| i.file_name().to_str().and_then(subject::note_of).map(str::to_owned))
+            .collect();
+        notes.sort_by_key(|n| (n != subject::PP, n.to_lowercase(), n.clone()));
+        Ok(notes)
+    }
+
+    /// The folder of an existing subject, named as on disk or in another case.
+    fn subject_dir(&self, name: &str) -> Result<PathBuf> {
+        subject::check(name).map_err(|reason| Error::BadName { name: name.to_owned(), reason })?;
+        let found = self.find_subject(name)?.ok_or_else(|| Error::NoSubject(name.to_owned()))?;
+        Ok(self.subjects_dir().join(found))
+    }
+
+    /// The file of a note of an existing subject; the note need not exist yet.
+    pub fn note_path(&self, subject_name: &str, note: &str) -> Result<PathBuf> {
+        subject::check(note).map_err(|reason| Error::BadName { name: note.to_owned(), reason })?;
+        let dir = self.subject_dir(subject_name)?;
+        // A note in another case is the same note on a system that ignores case.
+        let existing = self.notes(subject_name)?.into_iter().find(|n| subject::same(n, note));
+        Ok(dir.join(subject::file_name(existing.as_deref().unwrap_or(note))))
+    }
+
+    /// Reads a note of a subject; a note without a file reads as empty.
+    pub fn read_note(&self, subject_name: &str, note: &str) -> Result<Note> {
+        let path = self.note_path(subject_name, note)?;
+        let subject = self.find_subject(subject_name)?.unwrap_or_else(|| subject_name.to_owned());
+        let name = path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| note.to_owned());
+        Ok(match read_bytes(&path)? {
+            None => Note { subject, name, text: String::new(), base: None, path },
+            Some(bytes) => {
+                let text = encoding::decode(&bytes).0;
+                Note { subject, name, text, base: Some(Fingerprint::of(&bytes)), path }
+            }
+        })
+    }
+
+    /// Writes a note, unless its file changed on disk since `note` was read. Notes are UTF-8.
+    pub fn save_note(&self, note: &Note, text: &str, label: &str, stamp: &str) -> Result<NoteSaved> {
+        let current = read_bytes(&note.path)?;
+        let current_print = current.as_deref().map(Fingerprint::of);
+        if current_print != note.base {
+            let dir = note.path.parent().unwrap_or(&self.root).to_owned();
+            let mut copy = dir.join(subject::conflict_name(&note.name, label, stamp));
+            let mut n = 2u32;
+            while copy.exists() && n < 1000 {
+                copy = dir.join(subject::conflict_name(&note.name, label, &format!("{stamp}-{n}")));
+                n += 1;
+            }
+            write_new(&copy, text.as_bytes())?;
+            let disk_text = current.as_deref().map(|b| encoding::decode(b).0).unwrap_or_default();
+            let disk = Note { text: disk_text, base: current_print, ..note.clone() };
+            return Ok(NoteSaved::Conflict { copy, disk });
+        }
+        if current.is_none() && diarycraft_engine::text::is_blank(text) {
+            return Ok(NoteSaved::Skipped);
+        }
+        write_atomic(&note.path, text.as_bytes())?;
+        Ok(NoteSaved::Written { base: Fingerprint::of(text.as_bytes()) })
+    }
 }
 
 /// Keeps one naming per day: DiaryCraft's own wins over the 2014 ones. Returns the file that
@@ -444,6 +586,29 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<()> {
         return Err(Error::Io { path: path.to_owned(), source });
     }
     Ok(())
+}
+
+/// Writes a file that must not be there yet. The text goes to a temporary file first; it is put in
+/// place only under a name nothing holds, so a file that appeared meanwhile is never replaced.
+fn write_new(path: &Path, bytes: &[u8]) -> Result<()> {
+    let dir = path.parent().unwrap_or(Path::new("."));
+    fs::create_dir_all(dir).map_err(io_err(dir))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.tmp-{}", std::process::id()));
+    let result = (|| {
+        let mut file = fs::File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        // A hard link fails when the name is taken, where a rename would replace the file. A file
+        // system without hard links gets the rename, once the name is seen to be free.
+        match fs::hard_link(&tmp, path) {
+            Err(e) if e.kind() != io::ErrorKind::AlreadyExists && !path.exists() => fs::rename(&tmp, path),
+            other => other,
+        }
+    })();
+    let _ = fs::remove_file(&tmp);
+    result.map_err(|source| Error::Io { path: path.to_owned(), source })
 }
 
 #[cfg(test)]

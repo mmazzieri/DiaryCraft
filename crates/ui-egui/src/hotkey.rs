@@ -163,6 +163,12 @@ impl Hotkey {
         Self { manager, registered: None, pressed }
     }
 
+    /// No shortcut from any program, and nothing asked of the system: for tests of the window.
+    #[cfg(test)]
+    pub fn off() -> Self {
+        Self { manager: None, registered: None, pressed: Arc::new(AtomicBool::new(false)) }
+    }
+
     /// Registers this combination, or none. `false` when one was wanted and the system refused
     /// it: another program holds it, or the desktop has no global shortcuts (Wayland). The
     /// combination registered before stays then.

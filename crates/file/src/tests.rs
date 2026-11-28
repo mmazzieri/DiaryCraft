@@ -254,3 +254,96 @@ fn the_first_day_of_the_week_keeps_what_another_computer_wrote() {
     assert!(matches!(mine.reload_config(), Err(Error::Config { .. })));
     assert_eq!(mine.config().week_start(), WeekStart::Sunday);
 }
+
+mod subjects {
+    use super::super::{Diary, Error, NoteSaved};
+    use diarycraft_engine::subject::{ENGLISH, PP};
+    use std::fs;
+
+    fn page(name: &str) -> String {
+        ENGLISH.page(name)
+    }
+
+    #[test]
+    fn a_subject_is_a_folder_with_its_purpose_page_and_is_not_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut diary = Diary::open(dir.path()).unwrap();
+        let made = diary.create_subject("  Writing   maps ", page).unwrap();
+        assert!(made.created);
+        assert_eq!(made.name, "Writing maps");
+        let pp = dir.path().join("subjects").join("Writing maps").join("P&P.md");
+        assert!(fs::read_to_string(&pp).unwrap().starts_with("# Writing maps\n"));
+        diary.scan().unwrap();
+        assert_eq!(diary.dates().count(), 0);
+        assert!(diary.conflict_copies().is_empty());
+        assert_eq!(diary.subjects().unwrap(), ["Writing maps"]);
+        assert_eq!(diary.notes("writing MAPS").unwrap(), [PP]);
+    }
+
+    #[test]
+    fn making_a_subject_again_in_another_case_leaves_it_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Books", page).unwrap();
+        let pp = dir.path().join("subjects").join("Books").join("P&P.md");
+        fs::write(&pp, "mine").unwrap();
+        let again = diary.create_subject("books", page).unwrap();
+        assert!(!again.created);
+        assert_eq!(again.name, "Books");
+        assert_eq!(fs::read_to_string(&pp).unwrap(), "mine");
+        assert_eq!(diary.subjects().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn names_that_are_not_safe_file_names_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        for bad in ["", "  ", "a/b", "..", "x.", "CON", "nul.txt", "a:b", "bell\u{7}", &"x".repeat(65)] {
+            assert!(matches!(diary.create_subject(bad, page), Err(Error::BadName { .. })), "{bad:?}");
+        }
+        assert!(matches!(diary.read_note("../..", PP), Err(Error::BadName { .. })));
+        diary.create_subject("Ok", page).unwrap();
+        assert!(matches!(diary.read_note("Ok", "../../2026/11/2026-11-24"), Err(Error::BadName { .. })));
+        assert!(matches!(diary.read_note("Missing", PP), Err(Error::NoSubject(_))));
+        assert!(!dir.path().join("2026").exists());
+    }
+
+    #[test]
+    fn notes_are_written_read_and_listed_after_the_purpose_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let note = diary.read_note("Garden", "Roses").unwrap();
+        assert_eq!(note.base, None);
+        assert_eq!(diary.save_note(&note, " \n", "PC", "1").unwrap(), NoteSaved::Skipped);
+        assert!(matches!(diary.save_note(&note, "Prune in March.\n", "PC", "1").unwrap(), NoteSaved::Written { .. }));
+        diary.create_subject("Garden", page).unwrap();
+        fs::write(dir.path().join("subjects/Garden/.hidden.md"), "x").unwrap();
+        fs::write(dir.path().join("subjects/Garden/image.png"), "x").unwrap();
+        fs::write(dir.path().join("subjects/Garden/apple.md"), "x").unwrap();
+        assert_eq!(diary.notes("Garden").unwrap(), [PP, "apple", "Roses"]);
+        assert_eq!(diary.read_note("Garden", "roses").unwrap().text, "Prune in March.\n");
+    }
+
+    #[test]
+    fn a_note_changed_on_disk_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let note = diary.read_note("Garden", PP).unwrap();
+        fs::write(&note.path, "from the other computer").unwrap();
+        let NoteSaved::Conflict { copy, disk } = diary.save_note(&note, "mine", "PC", "1").unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(fs::read_to_string(&note.path).unwrap(), "from the other computer");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "mine");
+        assert_eq!(disk.text, "from the other computer");
+        // The copy is listed with the notes, and a second conflict gets a name of its own.
+        assert!(diary.notes("Garden").unwrap().iter().any(|n| diarycraft_engine::subject::is_conflict_copy(n)));
+        let NoteSaved::Conflict { copy: second, .. } = diary.save_note(&note, "again", "PC", "1").unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_ne!(copy, second);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "mine");
+    }
+}

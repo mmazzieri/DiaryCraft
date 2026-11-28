@@ -9,8 +9,8 @@ pub mod confine;
 
 use chrono::NaiveDate;
 use confine::{Access, Confinement};
-use diarycraft_engine::{search, speed_list, text};
-use diarycraft_file::{Diary, Fingerprint, Loaded, Saved};
+use diarycraft_engine::{search, speed_list, subject, text};
+use diarycraft_file::{Diary, Fingerprint, Loaded, Note, NoteSaved, Saved};
 pub use diarycraft_model::WeekStart;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -29,6 +29,8 @@ pub enum Error {
     Refused(String),
     #[error("the entry of {0} changed since it was read; read it again before writing")]
     Changed(NaiveDate),
+    #[error("the note {0:?} changed since it was read; read it again before writing")]
+    NoteChanged(String),
     #[error("{0}")]
     Invalid(String),
 }
@@ -85,6 +87,27 @@ pub enum Command {
     },
     /// Copies left by conflicting changes.
     Conflicts,
+    /// The subjects, each with its notes.
+    Subjects,
+    /// Makes a subject with its purpose and principles page; one that is there is left as it is.
+    SubjectCreate {
+        name: String,
+    },
+    /// Reads a note of a subject; without a note, its purpose and principles page.
+    NoteRead {
+        subject: String,
+        #[serde(default)]
+        note: Option<String>,
+    },
+    /// Replaces the text of a note, or creates it. `version` is what `note_read` returned, absent
+    /// for a note with no file.
+    NoteWrite {
+        subject: String,
+        note: String,
+        text: String,
+        #[serde(default)]
+        version: Option<String>,
+    },
     /// The settings shared by every computer that opens the diary; with a value, changes it.
     Settings {
         #[serde(default)]
@@ -245,6 +268,62 @@ impl Session {
                     .collect();
                 Ok(json!({"conflicts": copies}))
             }
+            Command::Subjects => {
+                self.check(&self.diary.subjects_dir(), Access::Read)?;
+                let mut subjects = Vec::new();
+                for name in self.diary.subjects()? {
+                    let entry = match self.diary.notes(&name) {
+                        Ok(notes) => json!({"name": name, "notes": notes}),
+                        Err(e) => json!({"name": name, "error": e.to_string()}),
+                    };
+                    subjects.push(entry);
+                }
+                Ok(json!({"subjects": subjects}))
+            }
+            Command::SubjectCreate { name } => {
+                self.check(&self.diary.subjects_dir(), Access::Write)?;
+                let made = self.diary.create_subject(&name, |n| subject::ENGLISH.page(n))?;
+                Ok(json!({"name": made.name, "created": made.created, "page": subject::PP}))
+            }
+            Command::NoteRead { subject: name, note } => {
+                let note = self.load_note(&name, note.as_deref(), Access::Read)?;
+                Ok(json!({
+                    "subject": note.subject,
+                    "note": note.name,
+                    "exists": note.base.is_some(),
+                    "version": note.base.map(Fingerprint::to_hex),
+                    "text": note.text,
+                }))
+            }
+            Command::NoteWrite { subject: name, note, text, version: expected } => {
+                let loaded = self.load_note(&name, Some(&note), Access::Write)?;
+                if loaded.base.map(Fingerprint::to_hex) != expected.map(|v| v.to_ascii_lowercase()) {
+                    return Err(Error::NoteChanged(loaded.name));
+                }
+                if let Some(dir) = loaded.path.parent() {
+                    self.check(dir, Access::Write)?;
+                }
+                let (subject_name, note_name) = (loaded.subject.clone(), loaded.name.clone());
+                let answer = move |saved: bool, extra: Value| {
+                    let mut a = json!({"subject": subject_name, "note": note_name, "saved": saved});
+                    if let (Some(map), Value::Object(more)) = (a.as_object_mut(), extra) {
+                        map.extend(more);
+                    }
+                    a
+                };
+                Ok(match self.diary.save_note(&loaded, &text, &ctx.label, &ctx.stamp)? {
+                    NoteSaved::Written { base } => answer(true, json!({"version": base.to_hex()})),
+                    NoteSaved::Skipped => answer(false, json!({"reason": "blank text, no note created"})),
+                    NoteSaved::Conflict { copy, disk } => answer(
+                        false,
+                        json!({
+                            "reason": "the note changed on disk meanwhile and was left as it is; the text is in the conflict copy",
+                            "conflict_copy": copy.display().to_string(),
+                            "version": disk.base.map(Fingerprint::to_hex),
+                        }),
+                    ),
+                })
+            }
             Command::Settings { week_start } => {
                 let config = self.diary.root().join(diarycraft_file::META_DIR).join("config.json");
                 match week_start {
@@ -279,6 +358,12 @@ impl Session {
                 "version": version(&disk),
             }),
         })
+    }
+
+    fn load_note(&self, name: &str, note: Option<&str>, access: Access) -> Result<Note> {
+        let note = note.unwrap_or(subject::PP);
+        self.check(&self.diary.note_path(name, note)?, access)?;
+        Ok(self.diary.read_note(name, note)?)
     }
 
     fn attachments(&self, date: NaiveDate) -> Result<Vec<String>> {

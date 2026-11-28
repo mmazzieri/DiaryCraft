@@ -94,3 +94,94 @@ fn a_new_shortcut_needs_a_modifier_and_a_key_the_system_knows() {
     let back: Prefs = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
     assert_eq!(back.shortcut, f5);
 }
+
+mod subjects {
+    use crate::app::{Action, DiaryCraftApp, today};
+    use std::fs;
+
+    fn made(dir: &std::path::Path, manual_save: bool) -> DiaryCraftApp {
+        let mut app = DiaryCraftApp::for_tests(dir, manual_save);
+        app.new_subject = " Garden ".into();
+        app.act([Action::MakeSubject]);
+        app
+    }
+
+    fn pp(dir: &std::path::Path) -> std::path::PathBuf {
+        dir.join("subjects").join("Garden").join("P&P.md")
+    }
+
+    #[test]
+    fn a_new_subject_opens_its_purpose_page_and_autosave_writes_it() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = made(dir.path(), false);
+        assert_eq!(app.subjects, ["Garden"]);
+        let open = app.note.as_mut().unwrap();
+        assert!(open.text.contains("## Purpose"));
+        open.text.push_str("\nVegetables only.\n");
+        open.dirty_since = Some(0.0);
+        app.advance(5.0);
+        assert!(fs::read_to_string(pp(dir.path())).unwrap().ends_with("Vegetables only.\n"));
+        assert!(!app.has_unsaved());
+        // Going back to the days closes the note; the day is on screen again.
+        app.act([Action::BackToDays]);
+        assert!(app.note.is_none());
+        assert_eq!(app.page.as_ref().map(|p| p.loaded.date), Some(today()));
+    }
+
+    #[test]
+    fn with_autosave_off_a_note_left_unsaved_is_kept_until_save() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = made(dir.path(), true);
+        let before = fs::read_to_string(pp(dir.path())).unwrap();
+        let open = app.note.as_mut().unwrap();
+        open.text = "Mine.\n".into();
+        open.dirty_since = Some(0.0);
+        app.new_note = "Roses".into();
+        app.act([Action::MakeNote]);
+        assert_eq!(app.note.as_ref().map(|n| n.note.name.as_str()), Some("Roses"));
+        app.advance(5.0);
+        assert_eq!(fs::read_to_string(pp(dir.path())).unwrap(), before);
+        assert!(app.has_unsaved());
+        assert_eq!(app.unsaved_notes(), ["Garden › Purpose and principles"]);
+        // Back on the page, the kept text is there as it was left.
+        app.act([Action::OpenNote(diarycraft_engine::subject::PP.into())]);
+        assert_eq!(app.note.as_ref().map(|n| n.text.as_str()), Some("Mine.\n"));
+        app.act([Action::Select(today()), Action::Save]);
+        assert_eq!(fs::read_to_string(pp(dir.path())).unwrap(), "Mine.\n");
+        assert!(!app.has_unsaved());
+    }
+
+    #[test]
+    fn a_note_changed_on_disk_stays_open_until_the_conflict_is_settled() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = made(dir.path(), false);
+        fs::write(pp(dir.path()), "From the other computer.\n").unwrap();
+        let open = app.note.as_mut().unwrap();
+        open.text = "Mine.\n".into();
+        open.dirty_since = Some(0.0);
+        app.advance(5.0);
+        assert!(app.note.as_ref().unwrap().conflict.is_some());
+        assert_eq!(fs::read_to_string(pp(dir.path())).unwrap(), "From the other computer.\n");
+        app.act([Action::Select(today())]);
+        assert!(app.note.is_some(), "the conflict would be hidden");
+        app.act([Action::NoteUseDisk]);
+        assert_eq!(app.note.as_ref().map(|n| n.text.as_str()), Some("From the other computer.\n"));
+        app.act([Action::BackToDays]);
+        assert!(app.note.is_none());
+        // Mine is in the conflict copy, listed with the notes.
+        let notes = fs::read_dir(dir.path().join("subjects/Garden")).unwrap().count();
+        assert_eq!(notes, 2);
+    }
+
+    #[test]
+    fn a_name_that_cannot_be_a_folder_is_refused_and_kept_in_the_field() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = DiaryCraftApp::for_tests(dir.path(), false);
+        app.new_subject = "a/b".into();
+        app.act([Action::MakeSubject]);
+        assert!(app.error.is_some());
+        assert_eq!(app.new_subject, "a/b");
+        assert!(app.note.is_none());
+        assert!(!dir.path().join("subjects").exists());
+    }
+}

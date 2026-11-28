@@ -3,6 +3,7 @@
 
 mod app;
 mod folders;
+mod hotkey;
 mod i18n;
 mod markdown;
 mod views;

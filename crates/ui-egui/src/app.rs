@@ -42,6 +42,11 @@ pub struct Prefs {
     pub manual_save: bool,
     /// Light or dark colours, or those of the system (the default).
     pub theme: Theme,
+    /// The shortcut from any program (Ctrl+Alt+D) is turned off on this computer. Off by
+    /// default, so the shortcut is on.
+    pub no_global_shortcut: bool,
+    /// The combination of that shortcut; Ctrl+Alt+D (⌃⌥D on a Mac) until another is chosen.
+    pub shortcut: crate::hotkey::Combo,
 }
 
 /// The colours of the window: those of the system, or always light or dark.
@@ -106,6 +111,13 @@ pub enum Action {
     SetLang(Lang),
     SetTheme(Theme),
     SetWeekStart(WeekStart),
+    /// Turns the shortcut from any program on or off.
+    SetGlobalShortcut(bool),
+    /// Opens the window that waits for a new combination.
+    RecordShortcut,
+    /// Uses this combination for the shortcut from any program.
+    SetShortcut(crate::hotkey::Combo),
+    CancelRecording,
     Search,
     /// Adds what the quick field holds to today's speed list.
     Capture,
@@ -149,6 +161,13 @@ pub struct DiaryCraftApp {
     seen: Option<Option<Fingerprint>>,
     /// The system's language, read once at start.
     system_lang: Lang,
+    hotkey: crate::hotkey::Hotkey,
+    /// The shortcut from any program was pressed: the quick field takes the cursor.
+    pub focus_thought: bool,
+    /// The window came to the front through that shortcut: after the thought it goes back.
+    pub summoned: bool,
+    /// File › Change shortcut… is waiting for a combination: the last one pressed, if any.
+    pub recording: Option<Option<crate::hotkey::Combo>>,
 }
 
 pub fn today() -> NaiveDate {
@@ -192,12 +211,41 @@ impl DiaryCraftApp {
             last_scan: 0.0,
             seen: None,
             system_lang: Lang::from_system(),
+            hotkey: crate::hotkey::Hotkey::new(&cc.egui_ctx),
+            focus_thought: false,
+            summoned: false,
+            recording: None,
         };
         cc.egui_ctx.set_theme(app.prefs.theme.preference());
+        app.set_global_shortcut(!app.prefs.no_global_shortcut);
         if let Some(path) = open.or_else(|| app.prefs.last.clone()) {
             app.open(&path);
         }
         app
+    }
+
+    /// Registers or drops the shortcut from any program, and says so when the system refuses it.
+    fn set_global_shortcut(&mut self, on: bool) {
+        self.prefs.no_global_shortcut = !on;
+        let combo = self.prefs.shortcut.clone();
+        if !self.hotkey.set(on.then_some(&combo)) {
+            self.refused(&combo);
+        }
+    }
+
+    /// A new combination: kept only if the system takes it, else the one before stays.
+    fn set_shortcut(&mut self, combo: crate::hotkey::Combo) {
+        self.recording = None;
+        if self.prefs.no_global_shortcut || self.hotkey.set(Some(&combo)) {
+            self.prefs.shortcut = combo;
+        } else {
+            self.refused(&combo);
+        }
+    }
+
+    fn refused(&mut self, combo: &crate::hotkey::Combo) {
+        let s = self.strings();
+        self.notice = Some((format!("{} ({})", s.shortcut_refused, combo.label()), 0.0));
     }
 
     pub fn strings(&self) -> &'static Strings {
@@ -435,11 +483,13 @@ impl DiaryCraftApp {
     /// Adds the quick field's thought to today's speed list: into the page when today is on
     /// screen, into a kept page with autosave off, else straight to disk with the usual conflict
     /// rule. The field is emptied only once the thought is somewhere.
-    fn capture(&mut self) {
+    fn capture(&mut self, ctx: &egui::Context) {
         let Some(thought) = Thought::parse(&self.thought) else { return };
         let s = self.strings();
         let date = today();
         let added = |text: &str| speed_list::add(text, &thought);
+        // A conflict copy made by a direct save is shown in the error line, which must stay seen.
+        let mut conflict_copy = None;
         let number = if let Some(page) = self.page.as_mut().filter(|p| p.loaded.date == date) {
             if self.conflict.is_some() {
                 self.error = Some(s.capture_locked.to_owned());
@@ -471,7 +521,9 @@ impl DiaryCraftApp {
                 match diary.save(&loaded, &text, &computer_name(), &stamp()) {
                     Ok(Saved::Written { .. } | Saved::Skipped) => {}
                     Ok(Saved::Conflict { copy, .. }) => {
-                        self.error = Some(format!("{}: {}", s.conflict_title, copy.display()));
+                        let notice = format!("{}: {}", s.conflict_title, copy.display());
+                        self.error = Some(notice.clone());
+                        conflict_copy = Some(notice);
                     }
                     Err(e) => {
                         self.error = Some(self.lang().describe(&e));
@@ -484,6 +536,27 @@ impl DiaryCraftApp {
         };
         self.thought.clear();
         self.notice = Some((format!("{} {number}", s.captured), 0.0));
+        if std::mem::take(&mut self.summoned) {
+            // A minimised window may not draw, and autosave runs while drawing: the thought is
+            // written first, and the window stays in front if it could not be.
+            if !self.prefs.manual_save {
+                self.flush();
+                // A good save of the page on screen clears the error line: the copy's notice
+                // stays, with any error of that save after it.
+                if let Some(notice) = &conflict_copy {
+                    self.error = Some(match self.error.take() {
+                        Some(e) if e != *notice => format!("{notice}\n{e}"),
+                        _ => notice.clone(),
+                    });
+                }
+            }
+            // A conflict found while saving stays on screen to be settled, and with autosave on
+            // so does a page that is still only in memory, kept ones included.
+            if self.conflict.is_none() && conflict_copy.is_none() && (self.prefs.manual_save || !self.has_unsaved()) {
+                // Called from another program: back out of the way, so that program is in front again.
+                ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(true));
+            }
+        }
     }
 
     fn run_search(&mut self) {
@@ -584,8 +657,12 @@ impl DiaryCraftApp {
                         self.error = Some(self.lang().describe(&e));
                     }
                 }
+                Action::SetGlobalShortcut(on) => self.set_global_shortcut(on),
+                Action::RecordShortcut => self.recording = Some(None),
+                Action::SetShortcut(combo) => self.set_shortcut(combo),
+                Action::CancelRecording => self.recording = None,
                 Action::Search => self.run_search(),
-                Action::Capture => self.capture(),
+                Action::Capture => self.capture(ctx),
                 Action::Save => self.save_all(),
                 Action::Quit => self.leave(Leave::Quit, ctx),
                 Action::SaveAndLeave => {
@@ -640,6 +717,19 @@ fn open_with_system(path: &Path) {
 }
 
 impl eframe::App for DiaryCraftApp {
+    /// Runs also while the window is minimised, when `ui` does not: the shortcut from any program
+    /// must be able to bring it back.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.hotkey.take_pressed() {
+            // From another program: the window comes to the front, ready for a quick thought.
+            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+            self.focus_thought = true;
+            self.summoned = true;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
         let time = ctx.input(|i| i.time);
@@ -674,6 +764,7 @@ impl eframe::App for DiaryCraftApp {
         });
         views::compare_window(&ctx, self);
         views::unsaved_window(&ctx, self);
+        views::shortcut_window(&ctx, self);
         self.apply_actions(&ctx);
     }
 

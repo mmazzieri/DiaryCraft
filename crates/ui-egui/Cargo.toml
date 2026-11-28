@@ -22,6 +22,7 @@ egui_commonmark.workspace = true
 rfd.workspace = true
 serde.workspace = true
 sys-locale.workspace = true
+global-hotkey = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true

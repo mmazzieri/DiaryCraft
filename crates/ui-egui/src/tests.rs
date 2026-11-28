@@ -61,3 +61,36 @@ fn theme_follows_the_system_until_chosen() {
     prefs = serde_json::from_str(&serde_json::to_string(&prefs).unwrap()).unwrap();
     assert_eq!(prefs.theme, Theme::Dark);
 }
+
+#[test]
+fn shortcut_from_any_program_is_on_until_turned_off() {
+    use crate::app::Prefs;
+    // Preferences saved before the shortcut existed have it on.
+    let old: Prefs = serde_json::from_str(r#"{"preview":true}"#).unwrap();
+    assert!(!old.no_global_shortcut);
+    let off = Prefs { no_global_shortcut: true, ..Prefs::default() };
+    let back: Prefs = serde_json::from_str(&serde_json::to_string(&off).unwrap()).unwrap();
+    assert!(back.no_global_shortcut);
+}
+
+#[test]
+fn a_new_shortcut_needs_a_modifier_and_a_key_the_system_knows() {
+    use crate::app::Prefs;
+    use crate::hotkey::Combo;
+    use egui::{Key, Modifiers};
+    let ctrl_alt = Modifiers { ctrl: true, alt: true, ..Modifiers::NONE };
+    assert_eq!(Combo::pressed(ctrl_alt, Key::D), Some(Combo::default()));
+    let f5 = Combo::pressed(Modifiers { alt: true, shift: true, ..Modifiers::NONE }, Key::F5).unwrap();
+    assert!(f5.label().contains("F5") && f5.label() != Combo::default().label());
+    // Shift alone, no modifier, or a key without a global code: not a shortcut from any program.
+    assert_eq!(Combo::pressed(Modifiers::SHIFT, Key::D), None);
+    assert_eq!(Combo::pressed(Modifiers::NONE, Key::D), None);
+    assert_eq!(Combo::pressed(ctrl_alt, Key::ArrowUp), None);
+    // Preferences saved before the combination could change use the default one; a chosen one
+    // survives a save.
+    let old: Prefs = serde_json::from_str(r#"{"preview":true}"#).unwrap();
+    assert_eq!(old.shortcut, Combo::default());
+    let chosen = Prefs { shortcut: f5.clone(), ..Prefs::default() };
+    let back: Prefs = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
+    assert_eq!(back.shortcut, f5);
+}

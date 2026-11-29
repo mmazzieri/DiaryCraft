@@ -7,6 +7,8 @@ mod hotkey;
 mod i18n;
 mod markdown;
 mod software;
+mod sorting;
+mod subjects;
 mod views;
 
 pub use app::DiaryCraftApp;

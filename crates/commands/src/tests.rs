@@ -206,3 +206,81 @@ fn capture_numbers_the_thoughts_of_a_day() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn subjects_and_their_notes_go_through_commands_with_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::open(dir.path(), None).unwrap();
+    let made = run(&mut s, json!({"cmd": "subject_create", "name": "Garden"})).unwrap();
+    assert_eq!(made["created"], true);
+    let again = run(&mut s, json!({"cmd": "subject_create", "name": "garden"})).unwrap();
+    assert_eq!((&again["created"], &again["name"]), (&json!(false), &json!("Garden")));
+
+    let pp = run(&mut s, json!({"cmd": "note_read", "subject": "Garden"})).unwrap();
+    assert_eq!(pp["note"], "P&P");
+    assert!(pp["text"].as_str().unwrap().contains("## Purpose"));
+
+    let w =
+        run(&mut s, json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "Prune.\n"})).unwrap();
+    assert_eq!(w["saved"], true);
+    let stale = run(&mut s, json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "x"}));
+    assert!(matches!(stale, Err(Error::NoteChanged(_))));
+    let w2 = run(
+        &mut s,
+        json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "Prune in March.\n", "version": w["version"]}),
+    )
+    .unwrap();
+    assert_eq!(w2["saved"], true);
+
+    let list = run(&mut s, json!({"cmd": "subjects"})).unwrap();
+    assert_eq!(list["subjects"], json!([{"name": "Garden", "notes": ["P&P", "Roses"]}]));
+    // A subject is not an entry.
+    assert_eq!(run(&mut s, json!({"cmd": "info"})).unwrap()["entries"], 0);
+    let bad = run(&mut s, json!({"cmd": "note_read", "subject": "Garden", "note": "../../../etc/passwd"}));
+    assert!(bad.is_err());
+}
+
+#[test]
+fn sort_moves_a_thought_into_a_note_and_read_says_where() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::open(dir.path(), None).unwrap();
+    run(&mut s, json!({"cmd": "subject_create", "name": "Garden"})).unwrap();
+    run(&mut s, json!({"cmd": "capture", "date": "2026-11-24", "text": "prune in March", "hint": "roses"})).unwrap();
+    let sorted =
+        run(&mut s, json!({"cmd": "sort_thought", "date": "2026-11-24", "number": 1, "subject": "garden"})).unwrap();
+    assert_eq!(
+        (&sorted["subject"], &sorted["note"], &sorted["created"]),
+        (&json!("Garden"), &json!("roses"), &json!(true))
+    );
+    assert_eq!(sorted["saved"], true);
+    let r = run(&mut s, json!({"cmd": "read", "date": "2026-11-24"})).unwrap();
+    assert_eq!(r["thoughts"][0]["sorted"], json!({"subject": "Garden", "note": "roses"}));
+    assert_eq!(r["thoughts"][0]["text"], "prune in March");
+    let note = run(&mut s, json!({"cmd": "note_read", "subject": "Garden", "note": "roses"})).unwrap();
+    assert!(note["text"].as_str().unwrap().contains("prune in March ([2026-11-24]"));
+    let again = run(&mut s, json!({"cmd": "sort_thought", "date": "2026-11-24", "number": 1, "subject": "Garden"}));
+    assert!(matches!(again, Err(Error::File(diarycraft_file::Error::NotSorted { .. }))));
+    let missing = run(&mut s, json!({"cmd": "sort_thought", "date": "2026-11-24", "number": 9, "subject": "Garden"}));
+    assert!(missing.is_err());
+}
+
+#[cfg(unix)]
+#[test]
+fn sort_never_writes_through_a_link_out_of_the_roots() {
+    use std::os::unix::fs::symlink;
+    let b = Sandbox::new();
+    let subjects = b.write.join("subjects");
+    fs::create_dir_all(&subjects).unwrap();
+    symlink(&b.outside, subjects.join("Elsewhere")).unwrap();
+    let mut s = Session::open(&b.write, Some(b.confinement())).unwrap();
+    run(&mut s, json!({"cmd": "capture", "date": "2026-11-24", "text": "a thought"})).unwrap();
+    let out = run(
+        &mut s,
+        json!({"cmd": "sort_thought", "date": "2026-11-24", "number": 1, "subject": "Elsewhere", "note": "secret"}),
+    );
+    // A linked folder is not a subject, and its target is never written.
+    assert!(out.is_err(), "{out:?}");
+    assert_eq!(fs::read_to_string(b.outside.join("secret.md")).unwrap(), "MARKER");
+    let r = run(&mut s, json!({"cmd": "read", "date": "2026-11-24"})).unwrap();
+    assert_eq!(r["thoughts"][0]["sorted"], Value::Null);
+}

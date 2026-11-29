@@ -49,6 +49,32 @@ impl Lang {
             ),
             Error::TooLarge { path } if it => format!("{}: la voce supera i 16 MB e non viene aperta", path.display()),
             Error::TooLarge { path } => format!("{}: the entry is larger than 16 MB and is not opened", path.display()),
+            Error::BadName { name, reason } if it => format!("«{name}»: {}", bad_name_it(*reason)),
+            Error::BadName { name, reason } => format!("\"{name}\": {reason}"),
+            Error::NoSubject(name) if it => format!("Il soggetto «{name}» non c'è"),
+            Error::NoSubject(name) => format!("There is no subject \"{name}\""),
+            Error::NotSorted { number, reason: diarycraft_engine::speed_list::NotSorted::NoThought } if it => {
+                format!("La speed list non ha un pensiero numero {number}")
+            }
+            Error::NotSorted { number, reason: diarycraft_engine::speed_list::NotSorted::AlreadySorted } if it => {
+                format!("Il pensiero {number} è già stato smistato")
+            }
+            Error::NotSorted { number, reason } => format!("Thought {number}: {reason}"),
+            Error::DayChanged(_) if it => {
+                "Il giorno è cambiato sul disco da quando è stato letto: non è stato scritto nulla.".to_owned()
+            }
+            Error::DayChanged(_) => "The day changed on disk since it was read: nothing was written.".to_owned(),
+        }
+    }
+
+    /// The headings of a new subject's purpose and principles page, in this language.
+    pub fn template(self) -> diarycraft_engine::subject::Template<'static> {
+        let s = self.strings();
+        diarycraft_engine::subject::Template {
+            purpose: s.pp_purpose,
+            principles: s.pp_principles,
+            includes: s.pp_includes,
+            excludes: s.pp_excludes,
         }
     }
 
@@ -57,6 +83,19 @@ impl Lang {
             Lang::It => &IT,
             Lang::En => &EN,
         }
+    }
+}
+
+fn bad_name_it(reason: diarycraft_engine::subject::BadName) -> String {
+    use diarycraft_engine::subject::{BadName, MAX_NAME};
+    match reason {
+        BadName::Empty => "il nome è vuoto".into(),
+        BadName::TooLong => format!("il nome supera i {MAX_NAME} caratteri"),
+        BadName::Character(c) if c.is_control() => "il nome contiene un carattere di controllo".into(),
+        BadName::Character(c) => format!("il nome contiene «{c}», che i nomi dei file non ammettono"),
+        BadName::Dots => "il nome non può cominciare o finire con un punto".into(),
+        BadName::Blanks => "il nome non può cominciare o finire con uno spazio".into(),
+        BadName::Reserved => "Windows riserva questo nome a un dispositivo".into(),
     }
 }
 
@@ -123,6 +162,34 @@ pub struct Strings {
     pub legacy_encoding: &'static str,
     pub write: &'static str,
     pub preview: &'static str,
+    pub subjects: &'static str,
+    pub no_subjects: &'static str,
+    pub new_subject_hint: &'static str,
+    pub add: &'static str,
+    pub new_note_hint: &'static str,
+    pub pp_name: &'static str,
+    pub back_to_days: &'static str,
+    pub note_conflict_body: &'static str,
+    pub pp_purpose: &'static str,
+    pub pp_principles: &'static str,
+    pub pp_includes: &'static str,
+    pub pp_excludes: &'static str,
+    pub subject_exists: &'static str,
+    pub notes: &'static str,
+    pub thoughts: &'static str,
+    pub sort_open: &'static str,
+    pub sort_tip: &'static str,
+    pub sort_title: &'static str,
+    pub sort: &'static str,
+    pub subject: &'static str,
+    pub note: &'static str,
+    pub sort_note_hint: &'static str,
+    pub sort_no_subjects: &'static str,
+    pub thought_word: &'static str,
+    pub sorted_into: &'static str,
+    pub sort_locked: &'static str,
+    pub sort_note_unsaved: &'static str,
+    pub sort_changed: &'static str,
     /// Short dates in lists, as `chrono` formats them.
     pub short_date: &'static str,
     pub months: [&'static str; 12],
@@ -148,6 +215,34 @@ pub static IT: Strings = Strings {
     monday: "Lunedì",
     sunday: "Domenica",
     today: "Oggi",
+    subjects: "Soggetti",
+    no_subjects: "Ancora nessun soggetto: scrivine il nome qui sotto.",
+    new_subject_hint: "Nuovo soggetto",
+    add: "Aggiungi",
+    new_note_hint: "Nuova nota",
+    pp_name: "Scopo e principi",
+    back_to_days: "Torna ai giorni",
+    note_conflict_body: "La nota è cambiata sul disco mentre la scrivevi, da un altro computer o programma: è rimasta com'era e il tuo testo è nella copia",
+    pp_purpose: "Scopo",
+    pp_principles: "Principi",
+    pp_includes: "Cosa comprende",
+    pp_excludes: "Cosa lascia fuori",
+    subject_exists: "C'era già un soggetto con questo nome: è stato aperto",
+    notes: "Note",
+    thoughts: "Pensieri del giorno",
+    sort_open: "Smista…",
+    sort_tip: "Sposta il pensiero in una nota di un soggetto. La riga resta nel giorno, con il collegamento alla nota; il giorno viene salvato.",
+    sort_title: "Smista il pensiero",
+    sort: "Smista",
+    subject: "Soggetto",
+    note: "Nota",
+    sort_note_hint: "Si crea se non c'è",
+    sort_no_subjects: "Il diario non ha ancora soggetti: creane uno nell'elenco a sinistra.",
+    thought_word: "Pensiero",
+    sorted_into: "smistato in",
+    sort_locked: "Prima risolvi il conflitto del giorno, poi smista.",
+    sort_note_unsaved: "La nota ha modifiche non salvate: salvala prima di smistarci un pensiero.",
+    sort_changed: "Il pensiero è cambiato mentre il modulo era aperto: non è stato smistato. Riapri Smista… per vederlo com'è ora.",
     search_hint: "Cerca nel diario",
     capture_hint: "Pensiero veloce",
     capture_tip: "Invio lo aggiunge alla speed list di oggi. «spunto: testo» dà lo spunto (da una a tre parole), una @parola finale il soggetto.",
@@ -230,6 +325,34 @@ pub static EN: Strings = Strings {
     monday: "Monday",
     sunday: "Sunday",
     today: "Today",
+    subjects: "Subjects",
+    no_subjects: "No subjects yet: type a name below.",
+    new_subject_hint: "New subject",
+    add: "Add",
+    new_note_hint: "New note",
+    pp_name: "Purpose and principles",
+    back_to_days: "Back to the days",
+    note_conflict_body: "The note changed on disk while you were writing it, from another computer or program: it was left as it was and your text is in the copy",
+    pp_purpose: "Purpose",
+    pp_principles: "Principles",
+    pp_includes: "Includes",
+    pp_excludes: "Leaves out",
+    subject_exists: "A subject with this name was already there: it is open now",
+    notes: "Notes",
+    thoughts: "Thoughts of the day",
+    sort_open: "Sort…",
+    sort_tip: "Moves the thought into a note of a subject. Its line stays in the day, with a link to the note; the day is saved.",
+    sort_title: "Sort the thought",
+    sort: "Sort",
+    subject: "Subject",
+    note: "Note",
+    sort_note_hint: "Made if it is not there",
+    sort_no_subjects: "The diary has no subjects yet: make one in the list on the left.",
+    thought_word: "Thought",
+    sorted_into: "sorted into",
+    sort_locked: "Settle the day's conflict first, then sort.",
+    sort_note_unsaved: "The note has unsaved changes: save it before sorting a thought into it.",
+    sort_changed: "The thought changed while the form was open: it was not sorted. Open Sort… again to see it as it is now.",
     search_hint: "Search the diary",
     capture_hint: "Quick thought",
     capture_tip: "Enter adds it to today's speed list. \"hint: text\" gives the hint (one to three words), a final @word the subject.",

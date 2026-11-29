@@ -72,6 +72,17 @@ enum Cmd {
         #[arg(long)]
         subject: Option<String>,
     },
+    /// Move thought NUMBER of a day's speed list into a note of SUBJECT; its line in the day stays, marked
+    Sort {
+        /// The day, YYYY-MM-DD or today
+        #[arg(value_parser = date)]
+        date: NaiveDate,
+        number: u64,
+        subject: String,
+        /// The note; without it, the thought's hint or first words
+        #[arg(long)]
+        note: Option<String>,
+    },
     /// Entries with every word of the search
     Search {
         #[arg(required = true)]
@@ -87,6 +98,21 @@ enum Cmd {
     },
     /// Copies left by conflicting changes
     Conflicts,
+    /// The subjects, each with its notes
+    Subjects,
+    /// Make a subject with its purpose and principles page
+    SubjectNew { name: String },
+    /// Print a note of a subject; its purpose and principles page without NOTE
+    NoteRead { subject: String, note: Option<String> },
+    /// Replace a note of a subject with TEXT (standard input without it), or create it
+    NoteWrite {
+        subject: String,
+        note: String,
+        text: Option<String>,
+        /// Version given by `note-read --json`; needed to replace a note that exists
+        #[arg(long = "note-version", value_name = "VERSION")]
+        version: Option<String>,
+    },
     /// The diary's settings, shared by every computer; with an option, change it
     Settings {
         /// First day of the calendar's weeks
@@ -158,10 +184,17 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Capture { text, date, hint, subject } => {
             Command::Capture { date, text: text_or_stdin(text)?, hint, subject }
         }
+        Cmd::Sort { date, number, subject, note } => Command::SortThought { date, number, subject, note },
         Cmd::Search { words, limit } => Command::Search { query: words.join(" "), limit },
         Cmd::Attach { date, file } => Command::Attach { date, file },
         Cmd::Conflicts => Command::Conflicts,
         Cmd::Settings { week_start } => Command::Settings { week_start },
+        Cmd::Subjects => Command::Subjects,
+        Cmd::SubjectNew { name } => Command::SubjectCreate { name },
+        Cmd::NoteRead { subject, note } => Command::NoteRead { subject, note },
+        Cmd::NoteWrite { subject, note, text, version } => {
+            Command::NoteWrite { subject, note, text: text_or_stdin(text)?, version }
+        }
     };
     let mut session = Session::open(&cli.diary, None).map_err(|e| e.to_string())?;
     let answer = session.run(command.clone(), &ctx()).map_err(|e| e.to_string())?;
@@ -176,7 +209,7 @@ fn run(cli: Cli) -> Result<(), String> {
         .map_err(|e| e.to_string())?;
     // A text left in a conflict copy is kept, but the entry was not written.
     match answer.get("conflict_copy").and_then(Value::as_str) {
-        Some(copy) => Err(format!("the entry changed meanwhile; the text is in {copy}")),
+        Some(copy) => Err(format!("the file changed meanwhile; the text is in {copy}")),
         None => Ok(()),
     }
 }
@@ -197,7 +230,17 @@ fn plain(command: &Command, answer: &Value) -> String {
             .collect::<String>()
     };
     match command {
-        Command::Read { .. } => field(answer, "text"),
+        Command::Read { .. } | Command::NoteRead { .. } => field(answer, "text"),
+        Command::Subjects => answer
+            .get("subjects")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .map(|s| {
+                let notes = s.get("notes").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str);
+                format!("{}\t{}\n", field(s, "name"), notes.collect::<Vec<_>>().join(", "))
+            })
+            .collect(),
         Command::List { .. } => rows("entries", &["date", "words", "title"]),
         Command::Search { .. } => rows("hits", &["date", "count", "snippet"]),
         Command::Conflicts => rows("conflicts", &["date", "path"]),

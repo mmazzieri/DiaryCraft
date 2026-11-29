@@ -26,3 +26,4 @@ global-hotkey = "0.10"
 
 [dev-dependencies]
 serde_json.workspace = true
+tempfile.workspace = true

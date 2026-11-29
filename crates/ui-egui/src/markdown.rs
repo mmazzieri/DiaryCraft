@@ -47,13 +47,12 @@ pub fn layout_job(ui: &egui::Ui, text: &str, wrap_width: f32) -> LayoutJob {
 }
 
 /// What a click on a link of the formatted view opens: a web address as it is, or a file of the
-/// diary, found from the folder of the entry and never outside the diary.
-pub fn resolve_link(destination: &str, entry_dir: &Path, root: &Path) -> Option<PathBuf> {
-    match link_target(destination)? {
+/// diary, found from the folder of the entry or the note and never outside the diary.
+pub fn resolve_link(destination: &str, file_dir: &Path, root: &Path) -> Option<PathBuf> {
+    let from: Vec<String> =
+        file_dir.strip_prefix(root).ok()?.iter().map(|p| p.to_string_lossy().into_owned()).collect();
+    match link_target(destination, &from)? {
         LinkTarget::Web(url) => Some(PathBuf::from(url)),
-        LinkTarget::Relative(parts) => {
-            let path = parts.iter().fold(entry_dir.to_path_buf(), |p, part| p.join(part));
-            path.starts_with(root).then_some(path)
-        }
+        LinkTarget::Relative(parts) => Some(parts.iter().fold(root.to_path_buf(), |p, part| p.join(part))),
     }
 }

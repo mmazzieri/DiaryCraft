@@ -1,6 +1,7 @@
 //! The application: the open diary, the day being written, saving and watching the folder.
 
 use crate::i18n::{Lang, Strings};
+use crate::software;
 use crate::subjects::NotePage;
 use crate::views;
 use chrono::{Local, NaiveDate};
@@ -217,9 +218,15 @@ pub(crate) fn stamp() -> String {
 
 impl DiaryCraftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
+        if let Some(rs) = &cc.wgpu_render_state {
+            software::set_software(software::drawn_by_processor(&rs.adapter.get_info()));
+        }
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
         let mut app = Self::with(prefs, crate::hotkey::Hotkey::new(&cc.egui_ctx));
         cc.egui_ctx.set_theme(app.prefs.theme.preference());
+        cc.egui_ctx.all_styles_mut(|style| {
+            style.animation_time = software::animation_time(software::is_software(), style.animation_time);
+        });
         app.set_global_shortcut(!app.prefs.no_global_shortcut);
         if let Some(path) = open.or_else(|| app.prefs.last.clone()) {
             app.open(&path);
@@ -882,7 +889,16 @@ impl eframe::App for DiaryCraftApp {
             self.leaving = Some(Leave::Quit);
         }
         self.tick(time);
-        ctx.request_repaint_after(Duration::from_millis(500));
+        // The timers of `tick` need a look now and then even when nothing happens; drawn by the
+        // processor less often, but a pending autosave keeps its moment.
+        let dirty = [self.dirty_since, self.note.as_ref().and_then(|n| n.dirty_since)];
+        let save_in = dirty
+            .into_iter()
+            .flatten()
+            .reduce(f64::min)
+            .filter(|_| !self.prefs.manual_save)
+            .map(|t| Duration::from_secs_f64((SAVE_DELAY - (time - t)).max(0.0)));
+        software::repaint_after(&ctx, software::idle_wait(software::is_software(), save_in));
 
         egui::Panel::top("menu").show(ui, |ui| views::top_bar(ui, self));
         egui::Panel::bottom("status").show(ui, |ui| views::status_bar(ui, self));

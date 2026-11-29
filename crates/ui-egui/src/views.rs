@@ -105,7 +105,7 @@ pub fn top_bar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
                 app.prefs.manual_save = !autosave;
             }
             if app.prefs.manual_save {
-                let dirty = app.dirty_since.is_some();
+                let dirty = app.has_unsaved();
                 if ui
                     .add_enabled(dirty, egui::Button::new(s.save))
                     .on_hover_text(ui.ctx().format_shortcut(&crate::app::SAVE_SHORTCUT))
@@ -203,11 +203,45 @@ fn calendar(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
     });
 }
 
-pub fn side(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
+/// The subjects, each opening its purpose and principles page, and a field to make one.
+fn subjects(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
     let s = app.strings();
+    egui::CollapsingHeader::new(egui::RichText::new(s.subjects).strong()).default_open(true).show(ui, |ui| {
+        if app.subjects.is_empty() {
+            ui.label(egui::RichText::new(s.no_subjects).weak());
+        }
+        let open = app.note.as_ref().map(|n| n.note.subject.clone());
+        for name in &app.subjects {
+            if ui.selectable_label(open.as_ref() == Some(name), name).clicked() {
+                app.actions.push(Action::OpenSubject(name.clone()));
+            }
+        }
+        ui.horizontal(|ui| {
+            let field =
+                egui::TextEdit::singleline(&mut app.new_subject).hint_text(s.new_subject_hint).desired_width(150.0);
+            let r = ui.add(field);
+            let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+            let blank = app.new_subject.trim().is_empty();
+            if (ui.add_enabled(!blank, egui::Button::new(s.add)).clicked() || enter) && !blank {
+                app.actions.push(Action::MakeSubject);
+            }
+        });
+    });
+}
+
+pub fn side(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
     calendar(ui, app);
     ui.separator();
-    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| match &app.hits {
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        subjects(ui, app);
+        ui.separator();
+        recent_or_hits(ui, app);
+    });
+}
+
+fn recent_or_hits(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
+    let s = app.strings();
+    match &app.hits {
         Some(hits) => {
             ui.label(egui::RichText::new(s.results).strong());
             if hits.is_empty() {
@@ -229,7 +263,7 @@ pub fn side(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
                 }
             }
         }
-    });
+    }
 }
 
 pub fn empty(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
@@ -406,7 +440,8 @@ pub fn unsaved_window(ctx: &egui::Context, app: &mut DiaryCraftApp) {
         return;
     }
     let s = app.strings();
-    let days: Vec<String> = app.unsaved_days().iter().map(|d| s.long_date(*d)).collect();
+    let mut days: Vec<String> = app.unsaved_days().iter().map(|d| s.long_date(*d)).collect();
+    days.extend(app.unsaved_notes());
     egui::Modal::new(egui::Id::unique("unsaved")).show(ctx, |ui| {
         ui.set_max_width(420.0);
         ui.heading(s.unsaved_title);
@@ -470,4 +505,113 @@ pub fn shortcut_window(ctx: &egui::Context, app: &mut DiaryCraftApp) {
             }
         });
     });
+}
+
+/// A note of a subject in the editor: the subject, its notes, and the text.
+pub fn note(ui: &mut egui::Ui, app: &mut DiaryCraftApp, time: f64) {
+    let s = app.strings();
+    let Some(open) = &mut app.note else { return };
+    if let Some((copy, _)) = &open.conflict {
+        egui::Frame::group(ui.style()).fill(ui.visuals().faint_bg_color).show(ui, |ui| {
+            ui.label(egui::RichText::new(s.conflict_title).strong().color(ui.visuals().warn_fg_color));
+            ui.horizontal_wrapped(|ui| {
+                ui.label(s.note_conflict_body);
+                if ui.link(copy.display().to_string()).clicked()
+                    && let Some(dir) = copy.parent()
+                {
+                    app.actions.push(Action::OpenPath(dir.to_owned()));
+                }
+            });
+            ui.horizontal(|ui| {
+                if ui.button(s.use_disk).clicked() {
+                    app.actions.push(Action::NoteUseDisk);
+                }
+                if ui.button(s.keep_mine).clicked() {
+                    app.actions.push(Action::NoteKeepMine);
+                }
+            });
+        });
+    }
+    ui.horizontal(|ui| {
+        ui.heading(format!("{} › {}", open.note.subject, open.title(s.pp_name)));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if ui.button(s.back_to_days).clicked() {
+                app.actions.push(Action::BackToDays);
+            }
+            ui.separator();
+            if ui.selectable_label(app.prefs.preview, s.preview).clicked() {
+                app.prefs.preview = true;
+            }
+            if ui.selectable_label(!app.prefs.preview, s.write).clicked() {
+                app.prefs.preview = false;
+            }
+        });
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(egui::RichText::new(format!("{}:", s.notes)).weak());
+        for name in &open.notes {
+            let shown = crate::subjects::shown_name(name, s.pp_name);
+            let label = if diarycraft_engine::subject::is_conflict_copy(name) {
+                egui::RichText::new(shown).color(ui.visuals().warn_fg_color)
+            } else {
+                egui::RichText::new(shown)
+            };
+            if ui.selectable_label(*name == open.note.name, label).clicked() {
+                app.actions.push(Action::OpenNote(name.clone()));
+            }
+        }
+        let field = egui::TextEdit::singleline(&mut app.new_note).hint_text(s.new_note_hint).desired_width(140.0);
+        let r = ui.add(field);
+        let enter = r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter));
+        let blank = app.new_note.trim().is_empty();
+        if (ui.add_enabled(!blank, egui::Button::new(s.add)).clicked() || enter) && !blank {
+            app.actions.push(Action::MakeNote);
+        }
+    });
+    ui.separator();
+    if app.prefs.preview {
+        let body = diarycraft_engine::text::split_front_matter(&open.text).1;
+        egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            egui_commonmark::CommonMarkViewer::new().show(ui, &mut app.markdown_cache, body);
+        });
+        let urls = ui.ctx().output_mut(|o| {
+            let (urls, rest) = std::mem::take(&mut o.commands)
+                .into_iter()
+                .partition::<Vec<_>, _>(|c| matches!(c, egui::OutputCommand::OpenUrl(_)));
+            o.commands = rest;
+            urls
+        });
+        if let (Some(dir), Some(diary)) = (open.note.path.parent(), &app.diary) {
+            for command in urls {
+                if let egui::OutputCommand::OpenUrl(url) = command
+                    && let Some(target) = crate::markdown::resolve_link(&url.url, dir, diary.root())
+                {
+                    app.actions.push(Action::OpenPath(target));
+                }
+            }
+        }
+        return;
+    }
+    let locked = open.conflict.is_some();
+    let mut changed = false;
+    let mut layouter = |ui: &egui::Ui, buf: &dyn egui::TextBuffer, wrap_width: f32| {
+        let job = crate::markdown::layout_job(ui, buf.as_str(), wrap_width);
+        ui.fonts_mut(|f| f.layout_job(job))
+    };
+    // Each note has its own undo history: an undo never brings back another note's text.
+    let key = open.key();
+    egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+        let edit = egui::TextEdit::multiline(&mut open.text)
+            .id_salt(("note", key))
+            .layouter(&mut layouter)
+            .desired_width(f32::INFINITY)
+            .desired_rows(24)
+            .frame(egui::Frame::NONE)
+            .lock_focus(true)
+            .interactive(!locked);
+        changed = ui.add_sized(ui.available_size(), edit).changed();
+    });
+    if changed {
+        open.dirty_since = Some(time);
+    }
 }

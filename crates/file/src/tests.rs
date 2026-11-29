@@ -254,3 +254,154 @@ fn the_first_day_of_the_week_keeps_what_another_computer_wrote() {
     assert!(matches!(mine.reload_config(), Err(Error::Config { .. })));
     assert_eq!(mine.config().week_start(), WeekStart::Sunday);
 }
+
+mod subjects {
+    use super::super::{Diary, Error, Note, NoteSaved};
+    use diarycraft_engine::subject::{ENGLISH, PP};
+    use std::fs;
+
+    fn page(name: &str) -> String {
+        ENGLISH.page(name)
+    }
+
+    #[test]
+    fn a_subject_is_a_folder_with_its_purpose_page_and_is_not_an_entry() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut diary = Diary::open(dir.path()).unwrap();
+        let made = diary.create_subject("  Writing   maps ", page).unwrap();
+        assert!(made.created);
+        assert_eq!(made.name, "Writing maps");
+        let pp = dir.path().join("subjects").join("Writing maps").join("P&P.md");
+        assert!(fs::read_to_string(&pp).unwrap().starts_with("# Writing maps\n"));
+        diary.scan().unwrap();
+        assert_eq!(diary.dates().count(), 0);
+        assert!(diary.conflict_copies().is_empty());
+        assert_eq!(diary.subjects().unwrap(), ["Writing maps"]);
+        assert_eq!(diary.notes("writing MAPS").unwrap(), [PP]);
+    }
+
+    #[test]
+    fn making_a_subject_again_in_another_case_leaves_it_as_it_was() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Books", page).unwrap();
+        let pp = dir.path().join("subjects").join("Books").join("P&P.md");
+        fs::write(&pp, "mine").unwrap();
+        let again = diary.create_subject("books", page).unwrap();
+        assert!(!again.created);
+        assert_eq!(again.name, "Books");
+        assert_eq!(fs::read_to_string(&pp).unwrap(), "mine");
+        assert_eq!(diary.subjects().unwrap().len(), 1);
+        // A subject left without its page gets it when it is made again.
+        fs::create_dir_all(dir.path().join("subjects/Empty")).unwrap();
+        assert!(!diary.create_subject("empty", page).unwrap().created);
+        assert!(dir.path().join("subjects/Empty/P&P.md").is_file());
+        // A page named in another case is the page, and is left alone.
+        fs::create_dir_all(dir.path().join("subjects/Lower")).unwrap();
+        fs::write(dir.path().join("subjects/Lower/p&p.md"), "mine").unwrap();
+        diary.create_subject("Lower", page).unwrap();
+        assert_eq!(diary.notes("Lower").unwrap().len(), 1);
+        assert_eq!(diary.read_note("Lower", PP).unwrap().text, "mine");
+    }
+
+    #[test]
+    fn names_that_are_not_safe_file_names_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        for bad in ["", "  ", "a/b", "..", "x.", "CON", "nul.txt", "a:b", "bell\u{7}", &"x".repeat(65)] {
+            assert!(matches!(diary.create_subject(bad, page), Err(Error::BadName { .. })), "{bad:?}");
+        }
+        assert!(matches!(diary.read_note("../..", PP), Err(Error::BadName { .. })));
+        diary.create_subject("Ok", page).unwrap();
+        assert!(matches!(diary.read_note("Ok", "../../2026/11/2026-11-24"), Err(Error::BadName { .. })));
+        assert!(matches!(diary.read_note("Missing", PP), Err(Error::NoSubject(_))));
+        assert!(!dir.path().join("2026").exists());
+    }
+
+    #[test]
+    fn notes_are_written_read_and_listed_after_the_purpose_page() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let note = diary.read_note("Garden", "Roses").unwrap();
+        assert_eq!(note.base, None);
+        assert_eq!(diary.save_note(&note, " \n", "PC", "1").unwrap(), NoteSaved::Skipped);
+        assert!(matches!(diary.save_note(&note, "Prune in March.\n", "PC", "1").unwrap(), NoteSaved::Written { .. }));
+        diary.create_subject("Garden", page).unwrap();
+        fs::write(dir.path().join("subjects/Garden/.hidden.md"), "x").unwrap();
+        fs::write(dir.path().join("subjects/Garden/image.png"), "x").unwrap();
+        fs::write(dir.path().join("subjects/Garden/apple.md"), "x").unwrap();
+        assert_eq!(diary.notes("Garden").unwrap(), [PP, "apple", "Roses"]);
+        assert_eq!(diary.read_note("Garden", "roses").unwrap().text, "Prune in March.\n");
+    }
+
+    #[test]
+    fn a_note_changed_on_disk_is_not_overwritten() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let note = diary.read_note("Garden", PP).unwrap();
+        fs::write(&note.path, "from the other computer").unwrap();
+        let NoteSaved::Conflict { copy, disk } = diary.save_note(&note, "mine", "PC", "1").unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_eq!(fs::read_to_string(&note.path).unwrap(), "from the other computer");
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "mine");
+        assert_eq!(disk.text, "from the other computer");
+        // The copy is listed with the notes, and a second conflict gets a name of its own.
+        assert!(diary.notes("Garden").unwrap().iter().any(|n| diarycraft_engine::subject::is_conflict_copy(n)));
+        let NoteSaved::Conflict { copy: second, .. } = diary.save_note(&note, "again", "PC", "1").unwrap() else {
+            panic!("expected a conflict");
+        };
+        assert_ne!(copy, second);
+        assert_eq!(fs::read_to_string(&copy).unwrap(), "mine");
+    }
+
+    #[test]
+    fn a_note_keeps_its_file_as_named_on_disk() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        let upper = dir.path().join("subjects/Garden/Roses.MD");
+        fs::write(&upper, "From another program.\n").unwrap();
+        let note = diary.read_note("Garden", "roses").unwrap();
+        assert_eq!(note.text, "From another program.\n");
+        assert!(matches!(diary.save_note(&note, "Mine.\n", "PC", "1").unwrap(), NoteSaved::Written { .. }));
+        assert_eq!(fs::read_to_string(&upper).unwrap(), "Mine.\n");
+        assert_eq!(diary.notes("Garden").unwrap(), [PP, "Roses"]);
+    }
+
+    #[test]
+    fn hidden_names_are_refused_and_long_notes_keep_their_conflict_copy_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        diary.create_subject("Garden", page).unwrap();
+        assert!(matches!(diary.read_note("Garden", ".draft"), Err(Error::BadName { .. })));
+        assert!(matches!(diary.create_subject(".hidden", page), Err(Error::BadName { .. })));
+        let long = "n".repeat(64);
+        let note = diary.read_note("Garden", &long).unwrap();
+        diary.save_note(&note, "first", "PC", "1").unwrap();
+        let note = Note { base: None, ..diary.read_note("Garden", &long).unwrap() };
+        let NoteSaved::Conflict { copy, .. } =
+            diary.save_note(&note, "second", "A very long computer name indeed", "20261128-235959-12").unwrap()
+        else {
+            panic!("expected a conflict");
+        };
+        let listed = diary.notes("Garden").unwrap();
+        let name = copy.file_stem().unwrap().to_str().unwrap();
+        assert!(listed.iter().any(|n| n == name), "{name} not in {listed:?}");
+        assert_eq!(diary.read_note("Garden", name).unwrap().text, "second");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_link_in_the_subjects_folder_is_never_followed_to_make_a_subject() {
+        let dir = tempfile::tempdir().unwrap();
+        let outside = tempfile::tempdir().unwrap();
+        let diary = Diary::open(dir.path()).unwrap();
+        fs::create_dir_all(dir.path().join("subjects")).unwrap();
+        std::os::unix::fs::symlink(outside.path(), dir.path().join("subjects/Link")).unwrap();
+        assert!(diary.create_subject("Link", page).is_err());
+        assert!(!outside.path().join("P&P.md").exists());
+    }
+}

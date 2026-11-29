@@ -406,3 +406,44 @@ mod speed_list {
         }
     }
 }
+
+mod subject {
+    use crate::subject::{BadName, ENGLISH, PP, check, conflict_name, is_conflict_copy, name, note_of, same};
+
+    #[test]
+    fn names_are_tidied_and_unsafe_ones_refused() {
+        assert_eq!(name("  Kitchen   garden ").unwrap(), "Kitchen garden");
+        assert_eq!(name("Libri: da leggere"), Err(BadName::Character(':')));
+        assert_eq!(name("Com1.notes"), Err(BadName::Reserved));
+        assert_eq!(name("Comics").unwrap(), "Comics");
+        assert_eq!(name("etc."), Err(BadName::Dots));
+        assert_eq!(name(".."), Err(BadName::Dots));
+        assert_eq!(name(&"é".repeat(65)), Err(BadName::TooLong));
+        assert!(name(&"é".repeat(64)).is_ok());
+        assert_eq!(check(" padded"), Err(BadName::Blanks));
+        assert!(same("Écriture", "écriture"));
+    }
+
+    #[test]
+    fn notes_are_the_markdown_files_with_safe_names() {
+        assert_eq!(note_of("Roses.md"), Some("Roses"));
+        assert_eq!(note_of("P&P.MD"), Some(PP));
+        assert_eq!(note_of(".Roses.md.tmp-12"), None);
+        assert_eq!(note_of(".hidden.md"), None);
+        assert_eq!(note_of("photo.jpg"), None);
+        let copy = conflict_name("Roses", "PC/../x", "2026 11:24");
+        assert_eq!(note_of(&copy).map(is_conflict_copy), Some(true));
+        assert!(!is_conflict_copy("Roses"));
+        // However long the note and the computer's name, the copy's name is a note's name.
+        let long = conflict_name(&"n".repeat(64), &"PC".repeat(40), "20261128-235959-999");
+        assert!(note_of(&long).is_some_and(is_conflict_copy), "{long}");
+        assert_eq!(check(".draft"), Err(BadName::Dots));
+    }
+
+    #[test]
+    fn the_purpose_page_has_the_four_headings_under_the_name() {
+        let page = ENGLISH.page("Garden");
+        let headings: Vec<&str> = page.lines().filter(|l| l.starts_with('#')).collect();
+        assert_eq!(headings, ["# Garden", "## Purpose", "## Principles", "## Includes", "## Leaves out"]);
+    }
+}

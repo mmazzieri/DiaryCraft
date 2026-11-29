@@ -1,6 +1,7 @@
 //! The application: the open diary, the day being written, saving and watching the folder.
 
 use crate::i18n::{Lang, Strings};
+use crate::subjects::NotePage;
 use crate::views;
 use chrono::{Local, NaiveDate};
 use diarycraft_engine::search::{Hit, search};
@@ -128,6 +129,16 @@ pub enum Action {
     /// From the unsaved-changes question: drop the unsaved pages, then leave.
     DiscardAndLeave,
     CancelLeave,
+    /// Opens the purpose and principles page of a subject.
+    OpenSubject(String),
+    /// Opens a note of the subject on screen.
+    OpenNote(String),
+    MakeSubject,
+    MakeNote,
+    /// Closes the note on screen and shows the day again.
+    BackToDays,
+    NoteUseDisk,
+    NoteKeepMine,
 }
 
 pub struct DiaryCraftApp {
@@ -168,6 +179,16 @@ pub struct DiaryCraftApp {
     pub summoned: bool,
     /// File › Change shortcut… is waiting for a combination: the last one pressed, if any.
     pub recording: Option<Option<crate::hotkey::Combo>>,
+    /// The subjects of the diary, for the list beside the calendar.
+    pub subjects: Vec<String>,
+    /// A note of a subject open in the editor, in place of the day.
+    pub note: Option<NotePage>,
+    /// With autosave off, the notes with unsaved changes that are not on screen, kept until Save.
+    pub note_drafts: BTreeMap<(String, String), NotePage>,
+    /// The name of a subject being typed beside the list.
+    pub new_subject: String,
+    /// The name of a note being typed above the editor.
+    pub new_note: String,
 }
 
 pub fn today() -> NaiveDate {
@@ -175,21 +196,32 @@ pub fn today() -> NaiveDate {
 }
 
 /// Name of this computer, for the conflict copies it writes.
-fn computer_name() -> String {
+pub(crate) fn computer_name() -> String {
     ["COMPUTERNAME", "HOSTNAME"]
         .iter()
         .find_map(|k| std::env::var(k).ok().filter(|v| !v.is_empty()))
         .unwrap_or_default()
 }
 
-fn stamp() -> String {
+pub(crate) fn stamp() -> String {
     Local::now().format("%Y%m%d-%H%M%S").to_string()
 }
 
 impl DiaryCraftApp {
     pub fn new(cc: &eframe::CreationContext<'_>, open: Option<PathBuf>) -> Self {
         let prefs: Prefs = cc.storage.and_then(|s| eframe::get_value(s, PREFS_KEY)).unwrap_or_default();
-        let mut app = Self {
+        let mut app = Self::with(prefs, crate::hotkey::Hotkey::new(&cc.egui_ctx));
+        cc.egui_ctx.set_theme(app.prefs.theme.preference());
+        app.set_global_shortcut(!app.prefs.no_global_shortcut);
+        if let Some(path) = open.or_else(|| app.prefs.last.clone()) {
+            app.open(&path);
+        }
+        app
+    }
+
+    /// The window's state with no diary open yet.
+    fn with(prefs: Prefs, hotkey: crate::hotkey::Hotkey) -> Self {
+        Self {
             prefs,
             diary: None,
             page: None,
@@ -211,17 +243,38 @@ impl DiaryCraftApp {
             last_scan: 0.0,
             seen: None,
             system_lang: Lang::from_system(),
-            hotkey: crate::hotkey::Hotkey::new(&cc.egui_ctx),
+            hotkey,
             focus_thought: false,
             summoned: false,
             recording: None,
-        };
-        cc.egui_ctx.set_theme(app.prefs.theme.preference());
-        app.set_global_shortcut(!app.prefs.no_global_shortcut);
-        if let Some(path) = open.or_else(|| app.prefs.last.clone()) {
-            app.open(&path);
+            subjects: Vec::new(),
+            note: None,
+            note_drafts: BTreeMap::new(),
+            new_subject: String::new(),
+            new_note: String::new(),
         }
+    }
+
+    /// The window on a diary folder, without the system's shortcut, for tests.
+    #[cfg(test)]
+    pub fn for_tests(folder: &Path, manual_save: bool) -> Self {
+        let prefs = Prefs { manual_save, lang: Some(Lang::En), ..Prefs::default() };
+        let mut app = Self::with(prefs, crate::hotkey::Hotkey::off());
+        app.open(folder);
         app
+    }
+
+    /// Runs what the views asked for, as after a frame.
+    #[cfg(test)]
+    pub fn act(&mut self, actions: impl IntoIterator<Item = Action>) {
+        self.actions.extend(actions);
+        self.apply_actions(&egui::Context::default());
+    }
+
+    /// The passing of time, as the frames see it.
+    #[cfg(test)]
+    pub fn advance(&mut self, time: f64) {
+        self.tick(time);
     }
 
     /// Registers or drops the shortcut from any program, and says so when the system refuses it.
@@ -259,7 +312,10 @@ impl DiaryCraftApp {
 
     /// Whether something typed is not on disk yet: the page on screen or a kept page.
     pub fn has_unsaved(&self) -> bool {
-        self.dirty_since.is_some() || !self.drafts.is_empty()
+        self.dirty_since.is_some()
+            || !self.drafts.is_empty()
+            || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some())
+            || self.unsaved_note_drafts().next().is_some()
     }
 
     /// The days with unsaved changes, the one on screen included.
@@ -272,6 +328,18 @@ impl DiaryCraftApp {
         }
         days.sort();
         days
+    }
+
+    /// With autosave on, a page or a note that could not be written: the diary stays open with
+    /// it, and the error on screen, so the text is not lost. With autosave off the owner has
+    /// already said what to do with what is unsaved.
+    fn unsaved_after_flush(&self) -> bool {
+        !self.prefs.manual_save
+            && self.diary.is_some()
+            && (self.dirty_since.is_some()
+                || !self.drafts.is_empty()
+                || self.note.as_ref().is_some_and(|n| n.dirty_since.is_some())
+                || self.unsaved_note_drafts().next().is_some())
     }
 
     /// Leaves now, or asks first when autosave is off and something is not saved.
@@ -298,6 +366,8 @@ impl DiaryCraftApp {
     /// on disk meanwhile is written as a conflict copy, as the page on screen would be.
     fn save_all(&mut self) {
         self.flush();
+        self.flush_note();
+        self.save_note_drafts();
         let lang = self.lang();
         let Some(diary) = &mut self.diary else { return };
         for (date, draft) in std::mem::take(&mut self.drafts) {
@@ -317,7 +387,16 @@ impl DiaryCraftApp {
 
     fn open(&mut self, path: &Path) {
         self.flush();
+        self.flush_note();
+        if !self.prefs.manual_save {
+            self.save_note_drafts();
+        }
+        if self.unsaved_after_flush() {
+            return;
+        }
         self.drafts.clear();
+        self.note = None;
+        self.note_drafts.clear();
         match Diary::open(path) {
             Ok(diary) => {
                 self.diary = Some(diary);
@@ -330,6 +409,7 @@ impl DiaryCraftApp {
                 self.query.clear();
                 self.conflict = None;
                 self.refresh_recent();
+                self.refresh_subjects();
                 self.select(today());
             }
             Err(e) => self.error = Some(self.lang().describe(&e)),
@@ -338,7 +418,17 @@ impl DiaryCraftApp {
 
     fn close_diary(&mut self) {
         self.flush();
+        self.flush_note();
+        if !self.prefs.manual_save {
+            self.save_note_drafts();
+        }
+        if self.unsaved_after_flush() {
+            return;
+        }
         self.drafts.clear();
+        self.note = None;
+        self.note_drafts.clear();
+        self.subjects.clear();
         self.diary = None;
         self.page = None;
         self.conflict = None;
@@ -350,6 +440,10 @@ impl DiaryCraftApp {
     /// Opens the page of a day, after writing the one being left; with autosave off the page
     /// being left is kept in memory instead, and a kept page comes back as it was left.
     fn select(&mut self, date: NaiveDate) {
+        // A note on screen is left first; one with a conflict to settle stays.
+        if !self.leave_note() {
+            return;
+        }
         if self.prefs.manual_save {
             if self.conflict.is_some() {
                 return;
@@ -450,14 +544,18 @@ impl DiaryCraftApp {
             if self.dirty_since.is_some_and(|t| time - t >= SAVE_DELAY) {
                 self.flush();
             }
+            if self.note.as_ref().and_then(|n| n.dirty_since).is_some_and(|t| time - t >= SAVE_DELAY) {
+                self.flush_note();
+            }
             // Autosave was turned back on with pages kept from before.
-            if !self.drafts.is_empty() {
+            if !self.drafts.is_empty() || self.unsaved_note_drafts().next().is_some() {
                 self.save_all();
             }
         }
         if time - self.last_poll >= POLL_EVERY {
             self.last_poll = time;
             self.poll();
+            self.poll_note();
         }
         if time - self.last_scan >= SCAN_EVERY {
             self.last_scan = time;
@@ -470,6 +568,7 @@ impl DiaryCraftApp {
                 }
             }
             self.refresh_recent();
+            self.refresh_subjects();
         }
         if let Some((_, since)) = &mut self.notice {
             if *since == 0.0 {
@@ -677,25 +776,45 @@ impl DiaryCraftApp {
                 Action::DiscardAndLeave => {
                     self.drafts.clear();
                     self.dirty_since = None;
+                    self.note_drafts.clear();
+                    if let Some(open) = &mut self.note {
+                        open.dirty_since = None;
+                    }
                     if let Some(leave) = self.leaving.take() {
                         self.do_leave(leave, ctx);
                     }
                 }
                 Action::CancelLeave => self.leaving = None,
+                Action::OpenSubject(name) => self.open_note(&name, diarycraft_engine::subject::PP),
+                Action::OpenNote(note) => {
+                    if let Some(subject) = self.note.as_ref().map(|n| n.note.subject.clone()) {
+                        self.open_note(&subject, &note);
+                    }
+                }
+                Action::MakeSubject => self.make_subject(),
+                Action::MakeNote => self.make_note(),
+                Action::BackToDays => {
+                    self.leave_note();
+                }
+                Action::NoteUseDisk => self.note_use_disk(),
+                Action::NoteKeepMine => self.note_keep_mine(),
             }
         }
     }
 
     pub fn status(&self) -> (String, Option<String>) {
         let s = self.strings();
-        let words = self.page.as_ref().map(|p| text::word_count(&p.text)).unwrap_or(0);
+        let words = match &self.note {
+            Some(n) => text::word_count(&n.text),
+            None => self.page.as_ref().map(|p| text::word_count(&p.text)).unwrap_or(0),
+        };
         let state = match (self.has_unsaved(), self.prefs.manual_save) {
             (false, _) => s.saved,
             (true, false) => s.pending,
             (true, true) => s.pending_manual,
         };
         let mut left = format!("{state} · {words} {}", s.words);
-        if self.page.as_ref().is_some_and(|p| p.loaded.encoding == Encoding::Windows1252) {
+        if self.note.is_none() && self.page.as_ref().is_some_and(|p| p.loaded.encoding == Encoding::Windows1252) {
             left = format!("{left} · {}", s.legacy_encoding);
         }
         let copies = self.diary.as_ref().map(|d| d.conflict_copies().len()).unwrap_or(0);
@@ -758,6 +877,8 @@ impl eframe::App for DiaryCraftApp {
         egui::CentralPanel::default().show(ui, |ui| {
             if self.diary.is_none() {
                 views::empty(ui, self);
+            } else if self.note.is_some() {
+                views::note(ui, self, time);
             } else {
                 views::page(ui, self, time);
             }
@@ -772,6 +893,7 @@ impl eframe::App for DiaryCraftApp {
         // eframe calls this every half minute too: with autosave off nothing is written here.
         if !self.prefs.manual_save {
             self.flush();
+            self.flush_note();
         }
         eframe::set_value(storage, PREFS_KEY, &self.prefs);
     }
@@ -780,6 +902,7 @@ impl eframe::App for DiaryCraftApp {
         // With autosave off the owner has already said whether to save or not.
         if !self.prefs.manual_save {
             self.flush();
+            self.flush_note();
         }
     }
 }

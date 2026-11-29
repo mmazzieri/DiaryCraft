@@ -206,3 +206,36 @@ fn capture_numbers_the_thoughts_of_a_day() {
         Err(Error::Invalid(_))
     ));
 }
+
+#[test]
+fn subjects_and_their_notes_go_through_commands_with_versions() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut s = Session::open(dir.path(), None).unwrap();
+    let made = run(&mut s, json!({"cmd": "subject_create", "name": "Garden"})).unwrap();
+    assert_eq!(made["created"], true);
+    let again = run(&mut s, json!({"cmd": "subject_create", "name": "garden"})).unwrap();
+    assert_eq!((&again["created"], &again["name"]), (&json!(false), &json!("Garden")));
+
+    let pp = run(&mut s, json!({"cmd": "note_read", "subject": "Garden"})).unwrap();
+    assert_eq!(pp["note"], "P&P");
+    assert!(pp["text"].as_str().unwrap().contains("## Purpose"));
+
+    let w =
+        run(&mut s, json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "Prune.\n"})).unwrap();
+    assert_eq!(w["saved"], true);
+    let stale = run(&mut s, json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "x"}));
+    assert!(matches!(stale, Err(Error::NoteChanged(_))));
+    let w2 = run(
+        &mut s,
+        json!({"cmd": "note_write", "subject": "Garden", "note": "Roses", "text": "Prune in March.\n", "version": w["version"]}),
+    )
+    .unwrap();
+    assert_eq!(w2["saved"], true);
+
+    let list = run(&mut s, json!({"cmd": "subjects"})).unwrap();
+    assert_eq!(list["subjects"], json!([{"name": "Garden", "notes": ["P&P", "Roses"]}]));
+    // A subject is not an entry.
+    assert_eq!(run(&mut s, json!({"cmd": "info"})).unwrap()["entries"], 0);
+    let bad = run(&mut s, json!({"cmd": "note_read", "subject": "Garden", "note": "../../../etc/passwd"}));
+    assert!(bad.is_err());
+}

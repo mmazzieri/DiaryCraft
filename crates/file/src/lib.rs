@@ -413,7 +413,8 @@ impl Diary {
         if let Some(existing) = self.find_subject(&name)? {
             // A subject whose page could not be written the first time gets it now; a page that
             // is there is left as it is.
-            let pp = self.subjects_dir().join(&existing).join(subject::file_name(subject::PP));
+            // The page in any case counts: `p&p.md` holds the owner's text as well.
+            let pp = self.note_path(&existing, subject::PP)?;
             if fs::symlink_metadata(&pp).is_err() {
                 write_new(&pp, page(&existing).as_bytes())?;
             }

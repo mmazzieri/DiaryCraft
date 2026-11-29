@@ -296,6 +296,12 @@ mod subjects {
         fs::create_dir_all(dir.path().join("subjects/Empty")).unwrap();
         assert!(!diary.create_subject("empty", page).unwrap().created);
         assert!(dir.path().join("subjects/Empty/P&P.md").is_file());
+        // A page named in another case is the page, and is left alone.
+        fs::create_dir_all(dir.path().join("subjects/Lower")).unwrap();
+        fs::write(dir.path().join("subjects/Lower/p&p.md"), "mine").unwrap();
+        diary.create_subject("Lower", page).unwrap();
+        assert_eq!(diary.notes("Lower").unwrap().len(), 1);
+        assert_eq!(diary.read_note("Lower", PP).unwrap().text, "mine");
     }
 
     #[test]

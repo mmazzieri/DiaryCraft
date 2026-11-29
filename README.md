@@ -51,7 +51,7 @@ diarycraft-cli --diary ~/Documents/DiaryCraft capture --hint house "call the age
 diarycraft-cli --diary ~/Documents/DiaryCraft search lunch
 diarycraft-cli --diary ~/Documents/DiaryCraft subject-new Garden
 echo "Prune in March." | diarycraft-cli --diary ~/Documents/DiaryCraft note-write Garden Roses
-diarycraft-cli --diary ~/Documents/DiaryCraft sort 1 Garden --note Roses
+diarycraft-cli --diary ~/Documents/DiaryCraft sort today 1 Garden --note Roses
 diarycraft-cli --help
 ```
 

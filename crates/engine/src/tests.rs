@@ -414,7 +414,7 @@ mod speed_list {
             assert_eq!(items(&out).len(), items(&text).len() + 1, "{text:?}");
             // Marking any number sorts at most that one thought and keeps the list as long.
             let place = Place { subject: "S".into(), note: "N".into() };
-            if let Ok(marked) = mark_sorted(&out, seed % 4, &place) {
+            if let Ok(marked) = mark_sorted(&out, seed % 4, &place, None) {
                 assert_eq!(items(&marked).len(), items(&out).len(), "{out:?}");
                 assert_eq!(sorted(&marked), sorted(&out) + 1, "{out:?}");
             }
@@ -429,7 +429,7 @@ mod speed_list {
     fn a_sorted_thought_keeps_its_line_and_links_its_note() {
         let entry = "Morning.\n\n## Speed list\n\n1. **roses** prune in March @garden  \n2. b\n\n## Evening\n";
         let place = Place { subject: "Garden & Co".into(), note: "100% [Roses]".into() };
-        let marked = mark_sorted(entry, 1, &place).unwrap();
+        let marked = mark_sorted(entry, 1, &place, None).unwrap();
         // Only the line of the thought changed, and only after its text.
         assert!(marked.starts_with("Morning.\n\n## Speed list\n\n1. **roses** prune in March @garden \u{2192} ["));
         assert!(marked.ends_with("  \n2. b\n\n## Evening\n"));
@@ -440,15 +440,15 @@ mod speed_list {
         );
         assert_eq!(read.first().and_then(|i| i.sorted.clone()), Some(place.clone()));
         assert_eq!(read.get(1).and_then(|i| i.sorted.clone()), None);
-        assert_eq!(mark_sorted(&marked, 1, &place), Err(NotSorted::AlreadySorted));
-        assert_eq!(mark_sorted(&marked, 9, &place), Err(NotSorted::NoThought));
-        assert_eq!(mark_sorted("1. a\n", 1, &place), Err(NotSorted::NoThought));
+        assert_eq!(mark_sorted(&marked, 1, &place, None), Err(NotSorted::AlreadySorted));
+        assert_eq!(mark_sorted(&marked, 9, &place, None), Err(NotSorted::NoThought));
+        assert_eq!(mark_sorted("1. a\n", 1, &place, None), Err(NotSorted::NoThought));
         // A numbered line in code is not the thought.
         let code = "## Speed list\n~~~\n1. code\n~~~\n1. real\n";
-        let marked = mark_sorted(code, 1, &place).unwrap();
+        let marked = mark_sorted(code, 1, &place, None).unwrap();
         assert!(marked.starts_with("## Speed list\n~~~\n1. code\n~~~\n1. real \u{2192}"));
         // Windows line ends stay.
-        let marked = mark_sorted("## Speed list\r\n1. a\r\n", 1, &place).unwrap();
+        let marked = mark_sorted("## Speed list\r\n1. a\r\n", 1, &place, None).unwrap();
         assert!(marked.ends_with(">)\r\n"));
     }
 
@@ -460,9 +460,14 @@ mod speed_list {
             "- **roses** prune in March ([2026-11-29](<../../2026/11/2026-11-29.md>))"
         );
         assert_eq!(
-            link_to_note(&Place { subject: "Garden".into(), note: "P&P".into() }),
+            link_to_note(&Place { subject: "Garden".into(), note: "P&P".into() }, None),
             "../../subjects/Garden/P%26P.md"
         );
+        // A note's file keeps its name as it is on disk, and a `#` is not read as a fragment.
+        let odd = Place { subject: "Garden".into(), note: "Roses#care".into() };
+        assert_eq!(link_to_note(&odd, Some("Roses#care.MD")), "../../subjects/Garden/Roses%23care.MD");
+        let marked = mark_sorted("## Speed list\n1. a\n", 1, &odd, Some("Roses#care.MD")).unwrap();
+        assert_eq!(items(&marked).first().and_then(|i| i.sorted.clone()), Some(odd));
     }
 
     #[test]

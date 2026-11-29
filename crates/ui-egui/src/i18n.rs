@@ -189,6 +189,7 @@ pub struct Strings {
     pub sorted_into: &'static str,
     pub sort_locked: &'static str,
     pub sort_note_unsaved: &'static str,
+    pub sort_changed: &'static str,
     /// Short dates in lists, as `chrono` formats them.
     pub short_date: &'static str,
     pub months: [&'static str; 12],
@@ -241,6 +242,7 @@ pub static IT: Strings = Strings {
     sorted_into: "smistato in",
     sort_locked: "Prima risolvi il conflitto del giorno, poi smista.",
     sort_note_unsaved: "La nota ha modifiche non salvate: salvala prima di smistarci un pensiero.",
+    sort_changed: "Il pensiero è cambiato mentre il modulo era aperto: non è stato smistato. Riapri Smista… per vederlo com'è ora.",
     search_hint: "Cerca nel diario",
     capture_hint: "Pensiero veloce",
     capture_tip: "Invio lo aggiunge alla speed list di oggi. «spunto: testo» dà lo spunto (da una a tre parole), una @parola finale il soggetto.",
@@ -350,6 +352,7 @@ pub static EN: Strings = Strings {
     sorted_into: "sorted into",
     sort_locked: "Settle the day's conflict first, then sort.",
     sort_note_unsaved: "The note has unsaved changes: save it before sorting a thought into it.",
+    sort_changed: "The thought changed while the form was open: it was not sorted. Open Sort… again to see it as it is now.",
     search_hint: "Search the diary",
     capture_hint: "Quick thought",
     capture_tip: "Enter adds it to today's speed list. \"hint: text\" gives the hint (one to three words), a final @word the subject.",

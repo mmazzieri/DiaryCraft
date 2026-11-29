@@ -266,9 +266,10 @@ fn place_of(destination: &str) -> Option<Place> {
     Some(Place { subject, note })
 }
 
-/// A name as it is written in a link: `%` and `&` would be read as an escape or an entity.
+/// A name as it is written in a link: `%` and `&` would be read as an escape or an entity, `#`
+/// as the start of a fragment.
 pub(crate) fn encode(name: &str) -> String {
-    name.replace('%', "%25").replace('&', "%26")
+    name.replace('%', "%25").replace('&', "%26").replace('#', "%23")
 }
 
 fn decode(written: &str) -> Option<String> {
@@ -280,6 +281,7 @@ fn decode(written: &str) -> Option<String> {
         match code {
             "%25" => out.push('%'),
             "%26" => out.push('&'),
+            "%23" => out.push('#'),
             _ => return None,
         }
         rest = rest.get(at + 3..)?;
@@ -374,9 +376,10 @@ pub fn add(text: &str, thought: &Thought) -> Option<(String, u64)> {
     Some((out, number))
 }
 
-/// Marks a thought of the speed list as sorted into a note, with a link to the note after it.
+/// Marks a thought of the speed list as sorted into a note, with a link to the note after it:
+/// `file` is the note's file as it is named on disk (`Roses.MD`), or its standard name without it.
 /// The line stays, and everything else of the entry stays as it was.
-pub fn mark_sorted(text: &str, number: u64, place: &Place) -> Result<String, NotSorted> {
+pub fn mark_sorted(text: &str, number: u64, place: &Place, file: Option<&str>) -> Result<String, NotSorted> {
     let body = crate::text::split_front_matter(text).1;
     let head_len = text.len() - body.len();
     let (from, to) = section(body).ok_or(NotSorted::NoThought)?;
@@ -394,7 +397,7 @@ pub fn mark_sorted(text: &str, number: u64, place: &Place) -> Result<String, Not
             }
             let at = head_len + from + offset + content.trim_end().len();
             let label = format!("{} \u{203a} {}", place.subject, place.note).replace('[', "\\[").replace(']', "\\]");
-            let link = format!("{ARROW}{label}](<{}>)", link_to_note(place));
+            let link = format!("{ARROW}{label}](<{}>)", link_to_note(place, file));
             return Ok(format!("{}{link}{}", text.get(..at).unwrap_or_default(), text.get(at..).unwrap_or_default()));
         }
         offset += line.len();
@@ -402,14 +405,11 @@ pub fn mark_sorted(text: &str, number: u64, place: &Place) -> Result<String, Not
     Err(NotSorted::NoThought)
 }
 
-/// The link from a day to a note of a subject: both are two folders below the diary.
-pub fn link_to_note(place: &Place) -> String {
-    format!(
-        "../../{}/{}/{}",
-        crate::subject::DIR,
-        encode(&place.subject),
-        encode(&crate::subject::file_name(&place.note))
-    )
+/// The link from a day to a note of a subject, whose file is `file` or else its standard name:
+/// both are two folders below the diary.
+pub fn link_to_note(place: &Place, file: Option<&str>) -> String {
+    let file = file.map(str::to_owned).unwrap_or_else(|| crate::subject::file_name(&place.note));
+    format!("../../{}/{}/{}", crate::subject::DIR, encode(&place.subject), encode(&file))
 }
 
 /// The line a sorted thought becomes in its note: a list item, with the day it came from as a

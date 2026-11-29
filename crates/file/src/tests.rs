@@ -506,4 +506,29 @@ mod sorting {
         let day = diary.read(d(2026, 11, 29)).unwrap();
         assert!(day.text.contains("3. a thought typed in the editor \u{2192} [Garden \u{203a} Typed]"));
     }
+
+    #[test]
+    fn a_thought_already_in_its_note_from_an_earlier_try_is_not_added_again() {
+        let (dir, mut diary) = diary_with_a_day();
+        // An earlier try wrote the note and then could not write the day.
+        let line = "- **roses** prune in March ([2026-11-29](<../../2026/11/2026-11-29.md>))";
+        let note_file = dir.path().join("subjects/Garden/roses.md");
+        fs::write(&note_file, format!("# roses\n\n{line}\n")).unwrap();
+        let loaded = diary.read(d(2026, 11, 29)).unwrap();
+        diary.sort_thought(&loaded, &loaded.text, sort(1, "Garden", None), "PC", "2").unwrap();
+        let note = fs::read_to_string(&note_file).unwrap();
+        assert_eq!(note.matches("prune in March").count(), 1, "{note}");
+        let day = diary.read(d(2026, 11, 29)).unwrap();
+        assert!(speed_list::items(&day.text).first().is_some_and(|i| i.sorted.is_some()));
+    }
+
+    #[test]
+    fn the_link_names_the_note_file_as_it_is_on_disk() {
+        let (dir, mut diary) = diary_with_a_day();
+        fs::write(dir.path().join("subjects/Garden/Roses.MD"), "# Roses\n").unwrap();
+        let loaded = diary.read(d(2026, 11, 29)).unwrap();
+        diary.sort_thought(&loaded, &loaded.text, sort(1, "Garden", Some("roses")), "PC", "2").unwrap();
+        let day = diary.read(d(2026, 11, 29)).unwrap();
+        assert!(day.text.contains("(<../../subjects/Garden/Roses.MD>)"), "{}", day.text);
+    }
 }

@@ -309,4 +309,30 @@ mod sorting {
         assert_eq!(fs::read_to_string(day_path(dir.path())).unwrap(), before);
         assert_eq!(fs::read_dir(dir.path().join("subjects/Garden")).unwrap().count(), 1);
     }
+
+    #[test]
+    fn a_thought_changed_on_disk_while_the_form_is_open_is_not_sorted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = day_with_thoughts(dir.path(), false);
+        app.advance(5.0);
+        app.act([Action::StartSort(1)]);
+        // Another computer rewrote the day: thought 1 is another thought now.
+        fs::write(day_path(dir.path()), "## Speed list\n\n1. something else\n").unwrap();
+        app.advance(10.0);
+        app.act([Action::DoSort]);
+        assert!(app.sorting.is_none());
+        assert!(app.error.is_some());
+        assert_eq!(fs::read_dir(dir.path().join("subjects/Garden")).unwrap().count(), 1);
+        assert_eq!(fs::read_to_string(day_path(dir.path())).unwrap(), "## Speed list\n\n1. something else\n");
+    }
+
+    #[test]
+    fn leaving_the_diary_closes_the_form() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut app = day_with_thoughts(dir.path(), false);
+        app.act([Action::StartSort(1)]);
+        let other = tempfile::tempdir().unwrap();
+        app.act([Action::Open(other.path().to_owned())]);
+        assert!(app.sorting.is_none());
+    }
 }

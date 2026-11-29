@@ -158,6 +158,8 @@ pub struct Sorted {
     /// The save of the day with the thought marked: a conflict there leaves the marked text in
     /// a copy, and the thought is in the note all the same.
     pub day: Saved,
+    /// The day's text with the thought marked, as it was written.
+    pub text: String,
 }
 
 /// Which thought goes where.
@@ -581,21 +583,27 @@ impl Diary {
         }
         let mut note = self.read_note(&subject_name, &note_name)?;
         let place = speed_list::Place { subject: note.subject.clone(), note: note.name.clone() };
-        let marked = speed_list::mark_sorted(text, number, &place).map_err(not_sorted)?;
+        // The link names the note's file as it is on disk (`Roses.MD` too).
+        let file = note.path.file_name().map(|f| f.to_string_lossy().into_owned());
+        let marked = speed_list::mark_sorted(text, number, &place, file.as_deref()).map_err(not_sorted)?;
         let line = speed_list::note_line(&item.thought, loaded.date);
-        let note_text = subject::append(&note.text, &note.name, &line);
         let created = note.base.is_none();
-        match self.save_note(&note, &note_text, label, stamp)? {
-            NoteSaved::Written { base } => {
-                note.base = Some(base);
-                note.text = note_text;
+        // A thought the note holds already, from a try whose day could not be written, is not
+        // added again: the day is marked and nothing else changes.
+        if !note.text.lines().any(|l| l.trim_end() == line) {
+            let note_text = subject::append(&note.text, &note.name, &line);
+            match self.save_note(&note, &note_text, label, stamp)? {
+                NoteSaved::Written { base } => {
+                    note.base = Some(base);
+                    note.text = note_text;
+                }
+                NoteSaved::Conflict { copy, .. } => return Ok(Sorting::NoteConflict { copy }),
+                // The note's text is never blank: it holds the thought.
+                NoteSaved::Skipped => {}
             }
-            NoteSaved::Conflict { copy, .. } => return Ok(Sorting::NoteConflict { copy }),
-            // The note's text is never blank: it holds the thought.
-            NoteSaved::Skipped => {}
         }
         let day = self.save(loaded, &marked, label, stamp)?;
-        Ok(Sorting::Done(Box::new(Sorted { note, created, day })))
+        Ok(Sorting::Done(Box::new(Sorted { note, created, day, text: marked })))
     }
 }
 

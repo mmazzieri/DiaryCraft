@@ -65,14 +65,20 @@ impl DiaryCraftApp {
             self.sorting = None;
             return;
         }
+        // The day may have been reloaded from disk while the form was open: the thought is sorted
+        // only if it is still the one the form shows.
+        let current = speed_list::items(&page.text).into_iter().find(|i| i.number == form.number);
+        if current.is_none_or(|i| i.thought != form.thought || i.sorted.is_some()) {
+            self.error = Some(s.sort_changed.to_owned());
+            self.sorting = None;
+            return;
+        }
         let sort = Sort { number: form.number, subject: &form.subject, note: Some(&note) };
         match diary.sort_thought(&page.loaded, &page.text, sort, &computer_name(), &stamp()) {
             Ok(Sorting::Done(done)) => {
                 let place = Place { subject: done.note.subject.clone(), note: done.note.name.clone() };
                 // The editor shows the day as it was written, line marked.
-                if let Ok(marked) = speed_list::mark_sorted(&page.text, form.number, &place) {
-                    page.text = marked;
-                }
+                page.text = done.text;
                 match done.day {
                     Saved::Written { base, path } => {
                         page.loaded.written(base, path);
@@ -141,32 +147,44 @@ pub fn thoughts(ui: &mut egui::Ui, app: &mut DiaryCraftApp) {
     }
     let locked = app.conflict.is_some();
     let title = format!("{} ({})", s.thoughts, items.len());
+    // However many thoughts, the editor below keeps most of the height.
+    let most = (ui.available_height() * 0.3).max(80.0);
     egui::CollapsingHeader::new(title).id_salt("thoughts").default_open(true).show(ui, |ui| {
-        for item in &items {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new(format!("{}.", item.number)).weak());
-                if let Some(hint) = &item.thought.hint {
-                    ui.label(egui::RichText::new(hint).strong());
-                }
-                ui.label(&item.thought.text);
-                match &item.sorted {
-                    Some(place) => {
-                        ui.label(egui::RichText::new("\u{2192}").weak());
-                        let shown = format!("{} \u{203a} {}", place.subject, shown_name(&place.note, s.pp_name));
-                        if ui.link(shown).clicked() {
-                            app.actions.push(Action::OpenSubjectNote(place.subject.clone(), place.note.clone()));
-                        }
-                    }
-                    None => {
-                        let button = ui.add_enabled(!locked, egui::Button::new(s.sort_open).small());
-                        if button.on_hover_text(s.sort_tip).clicked() {
-                            app.actions.push(Action::StartSort(item.number));
-                        }
-                    }
-                }
-            });
-        }
+        egui::ScrollArea::vertical().id_salt("thoughts_list").max_height(most).auto_shrink([false, true]).show(
+            ui,
+            |ui| {
+                thought_rows(ui, app, &items, locked);
+            },
+        );
     });
+}
+
+fn thought_rows(ui: &mut egui::Ui, app: &mut DiaryCraftApp, items: &[speed_list::Item], locked: bool) {
+    let s = app.strings();
+    for item in items {
+        ui.horizontal_wrapped(|ui| {
+            ui.label(egui::RichText::new(format!("{}.", item.number)).weak());
+            if let Some(hint) = &item.thought.hint {
+                ui.label(egui::RichText::new(hint).strong());
+            }
+            ui.label(&item.thought.text);
+            match &item.sorted {
+                Some(place) => {
+                    ui.label(egui::RichText::new("\u{2192}").weak());
+                    let shown = format!("{} \u{203a} {}", place.subject, shown_name(&place.note, s.pp_name));
+                    if ui.link(shown).clicked() {
+                        app.actions.push(Action::OpenSubjectNote(place.subject.clone(), place.note.clone()));
+                    }
+                }
+                None => {
+                    let button = ui.add_enabled(!locked, egui::Button::new(s.sort_open).small());
+                    if button.on_hover_text(s.sort_tip).clicked() {
+                        app.actions.push(Action::StartSort(item.number));
+                    }
+                }
+            }
+        });
+    }
 }
 
 /// The form that sends a thought to a note of a subject.

@@ -406,6 +406,8 @@ impl DiaryCraftApp {
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
+        // A form open on a thought of the diary being left would send another diary's thought.
+        self.sorting = None;
         match Diary::open(path) {
             Ok(diary) => {
                 self.diary = Some(diary);
@@ -437,6 +439,8 @@ impl DiaryCraftApp {
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
+        // A form open on a thought of the diary being left would send another diary's thought.
+        self.sorting = None;
         self.subjects.clear();
         self.diary = None;
         self.page = None;

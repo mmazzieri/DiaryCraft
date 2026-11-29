@@ -10,7 +10,7 @@ pub mod confine;
 use chrono::NaiveDate;
 use confine::{Access, Confinement};
 use diarycraft_engine::{search, speed_list, subject, text};
-use diarycraft_file::{Diary, Fingerprint, Loaded, Note, NoteSaved, Saved};
+use diarycraft_file::{Diary, Fingerprint, Loaded, Note, NoteSaved, Saved, Sort, Sorting};
 pub use diarycraft_model::WeekStart;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -74,6 +74,16 @@ pub enum Command {
         hint: Option<String>,
         #[serde(default)]
         subject: Option<String>,
+    },
+    /// Sorts a thought of a day's speed list into a note of a subject: the thought goes at the
+    /// end of the note, made if it is not there, and its line in the day stays, marked with a link
+    /// to the note. Without `note`, the note is named after the thought's hint or first words.
+    SortThought {
+        date: NaiveDate,
+        number: u64,
+        subject: String,
+        #[serde(default)]
+        note: Option<String>,
     },
     Search {
         query: String,
@@ -225,6 +235,61 @@ impl Session {
                     map.insert("number".into(), json!(number));
                 }
                 Ok(answer)
+            }
+            Command::SortThought { date, number, subject: name, note } => {
+                let loaded = self.load(date, Access::Write)?;
+                // The note the thought would go to, so that its folder is checked first.
+                let note = match note {
+                    Some(typed) => subject::name(&typed)
+                        .map_err(|reason| diarycraft_file::Error::BadName { name: typed.clone(), reason })?,
+                    None => speed_list::items(&loaded.text)
+                        .into_iter()
+                        .find(|i| i.number == number)
+                        .map(|i| speed_list::note_name(&i.thought))
+                        .ok_or(diarycraft_file::Error::NotSorted {
+                            number,
+                            reason: speed_list::NotSorted::NoThought,
+                        })?,
+                };
+                let path = self.diary.note_path(&name, &note)?;
+                self.check(&path, Access::Write)?;
+                for dir in [path.parent(), loaded.path.parent()].into_iter().flatten() {
+                    self.check(dir, Access::Write)?;
+                }
+                let sort = Sort { number, subject: &name, note: Some(&note) };
+                match self.diary.sort_thought(&loaded, &loaded.text, sort, &ctx.label, &ctx.stamp)? {
+                    Sorting::Done(done) => {
+                        let mut answer = json!({
+                            "date": date,
+                            "number": number,
+                            "subject": done.note.subject,
+                            "note": done.note.name,
+                            "created": done.created,
+                            "note_version": done.note.base.map(Fingerprint::to_hex),
+                        });
+                        let day = match done.day {
+                            Saved::Written { base, .. } => json!({"saved": true, "version": base.to_hex()}),
+                            Saved::Skipped => json!({"saved": false}),
+                            Saved::Conflict { copy, disk } => json!({
+                                "saved": false,
+                                "reason": "the thought is in the note, but the entry changed on disk meanwhile and was left as it is; the entry with the thought marked is in the conflict copy",
+                                "conflict_copy": copy.display().to_string(),
+                                "version": version(&disk),
+                            }),
+                        };
+                        if let (Some(map), Value::Object(more)) = (answer.as_object_mut(), day) {
+                            map.extend(more);
+                        }
+                        Ok(answer)
+                    }
+                    Sorting::NoteConflict { copy } => Ok(json!({
+                        "date": date,
+                        "number": number,
+                        "saved": false,
+                        "reason": "the note changed on disk meanwhile and was left as it is; the note with the thought is in the conflict copy, and the entry was not changed",
+                        "conflict_copy": copy.display().to_string(),
+                    })),
+                }
             }
             Command::Search { query, limit } => {
                 if query.trim().is_empty() {
@@ -383,7 +448,10 @@ impl Session {
 fn thoughts(text: &str) -> Vec<Value> {
     speed_list::items(text)
         .into_iter()
-        .map(|i| json!({"number": i.number, "hint": i.thought.hint, "text": i.thought.text, "subject": i.thought.subject}))
+        .map(|i| {
+            let sorted = i.sorted.map(|p| json!({"subject": p.subject, "note": p.note}));
+            json!({"number": i.number, "hint": i.thought.hint, "text": i.thought.text, "subject": i.thought.subject, "sorted": sorted})
+        })
         .collect()
 }
 

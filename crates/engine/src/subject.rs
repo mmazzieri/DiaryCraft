@@ -155,3 +155,27 @@ impl Template<'_> {
 /// The headings in English, for the command line and agents.
 pub const ENGLISH: Template<'static> =
     Template { purpose: "Purpose", principles: "Principles", includes: "Includes", excludes: "Leaves out" };
+
+/// A note with a line added at its end: a new note starts with its name as the heading. A line
+/// that follows a list item joins the list; any other text is left a blank line before it.
+/// Everything that was there stays as it was.
+pub fn append(note_text: &str, note: &str, line: &str) -> String {
+    let nl = if note_text.contains("\r\n") { "\r\n" } else { "\n" };
+    if crate::text::is_blank(note_text) {
+        return format!("# {note}{nl}{nl}{line}{nl}");
+    }
+    let mut out = note_text.to_owned();
+    if !out.ends_with('\n') {
+        out.push_str(nl);
+    }
+    let last = note_text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
+    let in_list = matches!(last.trim_start().get(..2), Some("- " | "* " | "+ "));
+    // A blank line is there already when the text ends with two line breaks or more.
+    let blank_after = out.get(out.trim_end().len()..).unwrap_or_default().matches('\n').count() >= 2;
+    if !in_list && !blank_after {
+        out.push_str(nl);
+    }
+    out.push_str(line);
+    out.push_str(nl);
+    out
+}

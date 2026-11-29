@@ -16,7 +16,7 @@
 mod encoding;
 
 use chrono::NaiveDate;
-use diarycraft_engine::{layout, subject};
+use diarycraft_engine::{layout, speed_list, subject};
 use diarycraft_model::{DiaryConfig, EntryRef, FORMAT_VERSION, Layout, WeekStart};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
@@ -48,6 +48,10 @@ pub enum Error {
     BadName { name: String, reason: subject::BadName },
     #[error("there is no subject {0:?}")]
     NoSubject(String),
+    #[error("thought {number}: {reason}")]
+    NotSorted { number: u64, reason: speed_list::NotSorted },
+    #[error("the entry of {0} changed on disk since it was read; nothing was written")]
+    DayChanged(NaiveDate),
 }
 
 pub type Result<T> = std::result::Result<T, Error>;
@@ -132,6 +136,40 @@ pub enum NoteSaved {
     /// The note changed on disk since it was read. It was left as it is and the editor's text
     /// was written to `copy`, beside it; `disk` is what the note holds now.
     Conflict { copy: PathBuf, disk: Note },
+}
+
+/// What happened to the sorting of a thought.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Sorting {
+    /// The thought is in its note.
+    Done(Box<Sorted>),
+    /// The note changed on disk between its reading and its writing: it was left as it is, the
+    /// note with the thought is in `copy`, and the day was not changed.
+    NoteConflict { copy: PathBuf },
+}
+
+/// A thought sorted into its note.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sorted {
+    /// The note with the thought at its end, as it is on disk now.
+    pub note: Note,
+    /// Whether the note was made for the thought.
+    pub created: bool,
+    /// The save of the day with the thought marked: a conflict there leaves the marked text in
+    /// a copy, and the thought is in the note all the same.
+    pub day: Saved,
+    /// The day's text with the thought marked, as it was written.
+    pub text: String,
+}
+
+/// Which thought goes where.
+#[derive(Debug, Clone, Copy)]
+pub struct Sort<'a> {
+    /// The thought's number in the day's speed list.
+    pub number: u64,
+    pub subject: &'a str,
+    /// The note's name; without it, the thought's hint or its first words.
+    pub note: Option<&'a str>,
 }
 
 /// A subject made, or found already there.
@@ -508,6 +546,64 @@ impl Diary {
         }
         write_atomic(&note.path, text.as_bytes())?;
         Ok(NoteSaved::Written { base: Fingerprint::of(text.as_bytes()) })
+    }
+
+    /// Sorts a thought of the day's speed list into a note of a subject: the thought goes
+    /// at the end of the note, which is made if it is not there, with a link back to the day; the
+    /// thought's line in the day stays, marked with a link to the note. `text` is the day as the
+    /// caller has it, written with the mark against `loaded`, the version it comes from.
+    ///
+    /// Nothing is written when the day changed on disk since it was read, nor when the thought
+    /// cannot be sorted. The note is written before the day, so the thought is never only in a
+    /// day that says it went elsewhere.
+    pub fn sort_thought(
+        &mut self,
+        loaded: &Loaded,
+        text: &str,
+        sort: Sort,
+        label: &str,
+        stamp: &str,
+    ) -> Result<Sorting> {
+        let Sort { number, subject: subject_name, note } = sort;
+        let not_sorted = |reason| Error::NotSorted { number, reason };
+        let item = speed_list::items(text)
+            .into_iter()
+            .find(|i| i.number == number)
+            .ok_or(not_sorted(speed_list::NotSorted::NoThought))?;
+        if item.sorted.is_some() {
+            return Err(not_sorted(speed_list::NotSorted::AlreadySorted));
+        }
+        let subject_name = self.find_subject(subject_name)?.ok_or_else(|| Error::NoSubject(subject_name.to_owned()))?;
+        let note_name = match note {
+            Some(typed) => subject::name(typed).map_err(|reason| Error::BadName { name: typed.to_owned(), reason })?,
+            None => speed_list::note_name(&item.thought),
+        };
+        if read_bytes(&loaded.path)?.as_deref().map(Fingerprint::of) != loaded.base {
+            return Err(Error::DayChanged(loaded.date));
+        }
+        let mut note = self.read_note(&subject_name, &note_name)?;
+        let place = speed_list::Place { subject: note.subject.clone(), note: note.name.clone() };
+        // The link names the note's file as it is on disk (`Roses.MD` too).
+        let file = note.path.file_name().map(|f| f.to_string_lossy().into_owned());
+        let marked = speed_list::mark_sorted(text, number, &place, file.as_deref()).map_err(not_sorted)?;
+        let line = speed_list::note_line(&item.thought, loaded.date);
+        let created = note.base.is_none();
+        // A thought the note holds already, from a try whose day could not be written, is not
+        // added again: the day is marked and nothing else changes.
+        if !note.text.lines().any(|l| l.trim_end() == line) {
+            let note_text = subject::append(&note.text, &note.name, &line);
+            match self.save_note(&note, &note_text, label, stamp)? {
+                NoteSaved::Written { base } => {
+                    note.base = Some(base);
+                    note.text = note_text;
+                }
+                NoteSaved::Conflict { copy, .. } => return Ok(Sorting::NoteConflict { copy }),
+                // The note's text is never blank: it holds the thought.
+                NoteSaved::Skipped => {}
+            }
+        }
+        let day = self.save(loaded, &marked, label, stamp)?;
+        Ok(Sorting::Done(Box::new(Sorted { note, created, day, text: marked })))
     }
 }
 

@@ -139,6 +139,12 @@ pub enum Action {
     BackToDays,
     NoteUseDisk,
     NoteKeepMine,
+    /// Opens the form that sorts a thought of the day on screen.
+    StartSort(u64),
+    DoSort,
+    CancelSort,
+    /// Opens a note of a subject: subject, note.
+    OpenSubjectNote(String, String),
 }
 
 pub struct DiaryCraftApp {
@@ -169,7 +175,7 @@ pub struct DiaryCraftApp {
     last_poll: f64,
     last_scan: f64,
     /// Fingerprint of the file the page shows, as last seen on disk; avoids re-reading it every poll.
-    seen: Option<Option<Fingerprint>>,
+    pub(crate) seen: Option<Option<Fingerprint>>,
     /// The system's language, read once at start.
     system_lang: Lang,
     hotkey: crate::hotkey::Hotkey,
@@ -189,6 +195,8 @@ pub struct DiaryCraftApp {
     pub new_subject: String,
     /// The name of a note being typed above the editor.
     pub new_note: String,
+    /// A thought of the day on screen on its way to a note.
+    pub sorting: Option<crate::sorting::SortForm>,
 }
 
 pub fn today() -> NaiveDate {
@@ -252,6 +260,7 @@ impl DiaryCraftApp {
             note_drafts: BTreeMap::new(),
             new_subject: String::new(),
             new_note: String::new(),
+            sorting: None,
         }
     }
 
@@ -397,6 +406,8 @@ impl DiaryCraftApp {
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
+        // A form open on a thought of the diary being left would send another diary's thought.
+        self.sorting = None;
         match Diary::open(path) {
             Ok(diary) => {
                 self.diary = Some(diary);
@@ -428,6 +439,8 @@ impl DiaryCraftApp {
         self.drafts.clear();
         self.note = None;
         self.note_drafts.clear();
+        // A form open on a thought of the diary being left would send another diary's thought.
+        self.sorting = None;
         self.subjects.clear();
         self.diary = None;
         self.page = None;
@@ -439,7 +452,7 @@ impl DiaryCraftApp {
 
     /// Opens the page of a day, after writing the one being left; with autosave off the page
     /// being left is kept in memory instead, and a kept page comes back as it was left.
-    fn select(&mut self, date: NaiveDate) {
+    pub(crate) fn select(&mut self, date: NaiveDate) {
         // A note on screen is left first; one with a conflict to settle stays.
         if !self.leave_note() {
             return;
@@ -507,7 +520,7 @@ impl DiaryCraftApp {
         self.refresh_recent();
     }
 
-    fn refresh_recent(&mut self) {
+    pub(crate) fn refresh_recent(&mut self) {
         let Some(diary) = &self.diary else { return };
         self.recent = diary
             .dates()
@@ -741,7 +754,7 @@ impl DiaryCraftApp {
                 Action::Open(p) => self.leave(Leave::Open(p), ctx),
                 Action::CloseDiary => self.leave(Leave::CloseDiary, ctx),
                 Action::Attach => self.attach(),
-                Action::OpenPath(p) => open_with_system(&p),
+                Action::OpenPath(p) => self.open_link(p),
                 Action::UseDisk => self.use_disk(),
                 Action::KeepMine => self.keep_mine(),
                 Action::SetLang(lang) => self.prefs.lang = Some(lang),
@@ -798,6 +811,10 @@ impl DiaryCraftApp {
                 }
                 Action::NoteUseDisk => self.note_use_disk(),
                 Action::NoteKeepMine => self.note_keep_mine(),
+                Action::StartSort(number) => self.start_sort(number),
+                Action::DoSort => self.do_sort(),
+                Action::CancelSort => self.sorting = None,
+                Action::OpenSubjectNote(subject, note) => self.open_note(&subject, &note),
             }
         }
     }
@@ -825,7 +842,7 @@ impl DiaryCraftApp {
 
 /// Opens a file or folder with the program the system uses for it. Run as a program with the path
 /// as its one argument, never through a shell.
-fn open_with_system(path: &Path) {
+pub(crate) fn open_with_system(path: &Path) {
     #[cfg(target_os = "windows")]
     let result = std::process::Command::new("explorer").arg(path).spawn();
     #[cfg(target_os = "macos")]
@@ -886,6 +903,7 @@ impl eframe::App for DiaryCraftApp {
         views::compare_window(&ctx, self);
         views::unsaved_window(&ctx, self);
         views::shortcut_window(&ctx, self);
+        crate::sorting::sort_window(&ctx, self);
         self.apply_actions(&ctx);
     }
 

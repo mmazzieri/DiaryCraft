@@ -261,15 +261,24 @@ mod markdown {
 #[test]
 fn links_of_the_formatted_view() {
     use crate::markdown::{LinkTarget, link_target};
+    let day: Vec<String> = ["2026", "11"].map(str::to_owned).to_vec();
+    let link = |d: &str| link_target(d, &day);
     let rel = |p: &[&str]| Some(LinkTarget::Relative(p.iter().map(|s| (*s).to_owned()).collect()));
-    assert_eq!(link_target("2026-11-24/foto mare.jpg"), rel(&["2026-11-24", "foto mare.jpg"]));
-    assert_eq!(link_target("2026-11-24/foto%20mare.jpg"), rel(&["2026-11-24", "foto mare.jpg"]));
-    assert_eq!(link_target("./a.pdf#page=2"), rel(&["a.pdf"]));
-    assert_eq!(link_target("https://example.org/x"), Some(LinkTarget::Web("https://example.org/x".into())));
-    assert_eq!(link_target("mailto:a@example.org"), Some(LinkTarget::Web("mailto:a@example.org".into())));
+    assert_eq!(link("2026-11-24/foto mare.jpg"), rel(&["2026", "11", "2026-11-24", "foto mare.jpg"]));
+    assert_eq!(link("2026-11-24/foto%20mare.jpg"), rel(&["2026", "11", "2026-11-24", "foto mare.jpg"]));
+    assert_eq!(link("./a.pdf#page=2"), rel(&["2026", "11", "a.pdf"]));
+    // A day links its notes, and a note its days, through the diary's folder.
+    assert_eq!(
+        link("<../../subjects/Garden/P%26P.md>".trim_matches(['<', '>'])),
+        rel(&["subjects", "Garden", "P&P.md"])
+    );
+    assert_eq!(link("a/../../b"), rel(&["2026", "b"]));
+    assert_eq!(link("https://example.org/x"), Some(LinkTarget::Web("https://example.org/x".into())));
+    assert_eq!(link("mailto:a@example.org"), Some(LinkTarget::Web("mailto:a@example.org".into())));
     for nowhere in [
-        "../segreto.txt",
-        "a/../../b",
+        "../../../segreto.txt",
+        "a/../../../../b",
+        "../..",
         "/etc/passwd",
         "\\\\server\\x",
         "file:///etc/passwd",
@@ -279,12 +288,12 @@ fn links_of_the_formatted_view() {
         "%ff",
         "%00",
     ] {
-        assert_eq!(link_target(nowhere), None, "{nowhere}");
+        assert_eq!(link(nowhere), None, "{nowhere}");
     }
 }
 
 mod speed_list {
-    use crate::speed_list::{Thought, add, items};
+    use crate::speed_list::{NotSorted, Place, Thought, add, items, link_to_note, mark_sorted, note_line, note_name};
 
     fn thought(hint: Option<&str>, text: &str, subject: Option<&str>) -> Thought {
         Thought { hint: hint.map(str::to_owned), text: text.to_owned(), subject: subject.map(str::to_owned) }
@@ -403,12 +412,79 @@ mod speed_list {
             // Whatever the entry, a thought adds exactly one item and keeps what was before it.
             let (out, _) = add(&text, &thought(Some(&text), &format!("x{text}"), Some(&text))).unwrap();
             assert_eq!(items(&out).len(), items(&text).len() + 1, "{text:?}");
+            // Marking any number sorts at most that one thought and keeps the list as long.
+            let place = Place { subject: "S".into(), note: "N".into() };
+            if let Ok(marked) = mark_sorted(&out, seed % 4, &place, None) {
+                assert_eq!(items(&marked).len(), items(&out).len(), "{out:?}");
+                assert_eq!(sorted(&marked), sorted(&out) + 1, "{out:?}");
+            }
         }
+    }
+
+    fn sorted(text: &str) -> usize {
+        items(text).iter().filter(|i| i.sorted.is_some()).count()
+    }
+
+    #[test]
+    fn a_sorted_thought_keeps_its_line_and_links_its_note() {
+        let entry = "Morning.\n\n## Speed list\n\n1. **roses** prune in March @garden  \n2. b\n\n## Evening\n";
+        let place = Place { subject: "Garden & Co".into(), note: "100% [Roses]".into() };
+        let marked = mark_sorted(entry, 1, &place, None).unwrap();
+        // Only the line of the thought changed, and only after its text.
+        assert!(marked.starts_with("Morning.\n\n## Speed list\n\n1. **roses** prune in March @garden \u{2192} ["));
+        assert!(marked.ends_with("  \n2. b\n\n## Evening\n"));
+        let read = items(&marked);
+        assert_eq!(
+            read.first().map(|i| i.thought.clone()),
+            Some(thought(Some("roses"), "prune in March", Some("garden")))
+        );
+        assert_eq!(read.first().and_then(|i| i.sorted.clone()), Some(place.clone()));
+        assert_eq!(read.get(1).and_then(|i| i.sorted.clone()), None);
+        assert_eq!(mark_sorted(&marked, 1, &place, None), Err(NotSorted::AlreadySorted));
+        assert_eq!(mark_sorted(&marked, 9, &place, None), Err(NotSorted::NoThought));
+        assert_eq!(mark_sorted("1. a\n", 1, &place, None), Err(NotSorted::NoThought));
+        // A numbered line in code is not the thought.
+        let code = "## Speed list\n~~~\n1. code\n~~~\n1. real\n";
+        let marked = mark_sorted(code, 1, &place, None).unwrap();
+        assert!(marked.starts_with("## Speed list\n~~~\n1. code\n~~~\n1. real \u{2192}"));
+        // Windows line ends stay.
+        let marked = mark_sorted("## Speed list\r\n1. a\r\n", 1, &place, None).unwrap();
+        assert!(marked.ends_with(">)\r\n"));
+    }
+
+    #[test]
+    fn the_note_line_links_back_to_the_day() {
+        let date = chrono::NaiveDate::from_ymd_opt(2026, 11, 29).unwrap();
+        assert_eq!(
+            note_line(&thought(Some("roses"), "prune in March", Some("garden")), date),
+            "- **roses** prune in March ([2026-11-29](<../../2026/11/2026-11-29.md>))"
+        );
+        assert_eq!(
+            link_to_note(&Place { subject: "Garden".into(), note: "P&P".into() }, None),
+            "../../subjects/Garden/P%26P.md"
+        );
+        // A note's file keeps its name as it is on disk, and a `#` is not read as a fragment.
+        let odd = Place { subject: "Garden".into(), note: "Roses#care".into() };
+        assert_eq!(link_to_note(&odd, Some("Roses#care.MD")), "../../subjects/Garden/Roses%23care.MD");
+        let marked = mark_sorted("## Speed list\n1. a\n", 1, &odd, Some("Roses#care.MD")).unwrap();
+        assert_eq!(items(&marked).first().and_then(|i| i.sorted.clone()), Some(odd));
+    }
+
+    #[test]
+    fn a_note_is_named_after_the_hint_or_the_first_words() {
+        assert_eq!(note_name(&thought(Some("new house"), "call the agency", None)), "new house");
+        assert_eq!(
+            note_name(&thought(None, "call: the agency about the visit tomorrow morning", None)),
+            "call the agency about the visit"
+        );
+        // Nothing left that a file name takes: the speed list's own name.
+        assert_eq!(note_name(&thought(None, "???", None)), "Speed list");
+        assert_eq!(note_name(&thought(None, "con", None)), "Speed list");
     }
 }
 
 mod subject {
-    use crate::subject::{BadName, ENGLISH, PP, check, conflict_name, is_conflict_copy, name, note_of, same};
+    use crate::subject::{BadName, ENGLISH, PP, append, check, conflict_name, is_conflict_copy, name, note_of, same};
 
     #[test]
     fn names_are_tidied_and_unsafe_ones_refused() {
@@ -445,5 +521,15 @@ mod subject {
         let page = ENGLISH.page("Garden");
         let headings: Vec<&str> = page.lines().filter(|l| l.starts_with('#')).collect();
         assert_eq!(headings, ["# Garden", "## Purpose", "## Principles", "## Includes", "## Leaves out"]);
+    }
+
+    #[test]
+    fn a_line_is_added_at_the_end_of_a_note() {
+        assert_eq!(append("", "Roses", "- a"), "# Roses\n\n- a\n");
+        // After a list item it joins the list; after other text, a blank line comes first.
+        assert_eq!(append("# Roses\n\n- a\n", "Roses", "- b"), "# Roses\n\n- a\n- b\n");
+        assert_eq!(append("# Roses\n\nSome text", "Roses", "- b"), "# Roses\n\nSome text\n\n- b\n");
+        assert_eq!(append("Text\n\n\n", "Roses", "- b"), "Text\n\n\n- b\n");
+        assert_eq!(append("Text\r\n", "Roses", "- b"), "Text\r\n\r\n- b\r\n");
     }
 }

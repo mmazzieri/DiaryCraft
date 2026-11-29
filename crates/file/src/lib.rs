@@ -589,8 +589,20 @@ impl Diary {
         let line = speed_list::note_line(&item.thought, loaded.date);
         let created = note.base.is_none();
         // A thought the note holds already, from a try whose day could not be written, is not
-        // added again: the day is marked and nothing else changes.
-        if !note.text.lines().any(|l| l.trim_end() == line) {
+        // added again: the day is marked and nothing else changes. The same words thought twice
+        // that day are two thoughts: the note has one line for each one sorted there before. They
+        // are counted by the line they give, which leaves out an `@subject`.
+        let in_note = note.text.lines().filter(|l| l.trim_end() == line).count();
+        let sorted_before = speed_list::items(text)
+            .iter()
+            .filter(|i| speed_list::note_line(&i.thought, loaded.date) == line)
+            .filter(|i| {
+                i.sorted
+                    .as_ref()
+                    .is_some_and(|p| subject::same(&p.subject, &place.subject) && subject::same(&p.note, &place.note))
+            })
+            .count();
+        if in_note <= sorted_before {
             let note_text = subject::append(&note.text, &note.name, &line);
             match self.save_note(&note, &note_text, label, stamp)? {
                 NoteSaved::Written { base } => {

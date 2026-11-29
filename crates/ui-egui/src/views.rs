@@ -352,6 +352,8 @@ pub fn page(ui: &mut egui::Ui, app: &mut DiaryCraftApp, time: f64) {
             }
         });
     }
+    crate::sorting::thoughts(ui, app);
+    let Some(page) = &mut app.page else { return };
     ui.separator();
     if app.prefs.preview {
         let body = diarycraft_engine::text::split_front_matter(&page.text).1;

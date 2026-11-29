@@ -72,6 +72,17 @@ enum Cmd {
         #[arg(long)]
         subject: Option<String>,
     },
+    /// Move thought NUMBER of a day's speed list into a note of SUBJECT; its line in the day stays, marked
+    Sort {
+        number: u64,
+        subject: String,
+        /// The note; without it, the thought's hint or first words
+        #[arg(long)]
+        note: Option<String>,
+        /// The day; today without it
+        #[arg(long, value_parser = date, default_value = "today")]
+        date: NaiveDate,
+    },
     /// Entries with every word of the search
     Search {
         #[arg(required = true)]
@@ -173,6 +184,7 @@ fn run(cli: Cli) -> Result<(), String> {
         Cmd::Capture { text, date, hint, subject } => {
             Command::Capture { date, text: text_or_stdin(text)?, hint, subject }
         }
+        Cmd::Sort { number, subject, note, date } => Command::SortThought { date, number, subject, note },
         Cmd::Search { words, limit } => Command::Search { query: words.join(" "), limit },
         Cmd::Attach { date, file } => Command::Attach { date, file },
         Cmd::Conflicts => Command::Conflicts,

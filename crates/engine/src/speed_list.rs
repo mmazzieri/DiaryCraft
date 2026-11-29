@@ -7,7 +7,10 @@
 //!
 //! 1. **new house** call the agency about the visit
 //! 2. **book** reread the chapter on maps @writing
+//! 3. **roses** prune in March → [Garden › Roses](<../../subjects/Garden/Roses.md>)
 //! ```
+//!
+//! A thought sorted into a note of a subject keeps its line, with a link to the note after it.
 
 /// Heading text of the section, matched ignoring case and heading level.
 pub const HEADING: &str = "Speed list";
@@ -28,6 +31,33 @@ pub struct Thought {
 pub struct Item {
     pub number: u64,
     pub thought: Thought,
+    /// Where the thought was sorted, when it was.
+    pub sorted: Option<Place>,
+}
+
+/// A note of a subject, as a sorted thought's link names it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Place {
+    pub subject: String,
+    pub note: String,
+}
+
+/// Why a thought cannot be sorted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum NotSorted {
+    /// The speed list has no thought with that number.
+    NoThought,
+    /// The thought was sorted already.
+    AlreadySorted,
+}
+
+impl std::fmt::Display for NotSorted {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NotSorted::NoThought => write!(f, "the speed list has no thought with that number"),
+            NotSorted::AlreadySorted => write!(f, "the thought was sorted already"),
+        }
+    }
 }
 
 impl Thought {
@@ -206,8 +236,56 @@ pub fn items(text: &str) -> Vec<Item> {
     let (_, body) = crate::text::split_front_matter(text);
     let Some((from, to)) = section(body) else { return Vec::new() };
     list_lines(body.get(from..to).unwrap_or_default())
-        .map(|(number, rest)| Item { number, thought: read_line(rest) })
+        .map(|(number, rest)| {
+            let (rest, sorted) = split_place(rest);
+            Item { number, thought: read_line(rest), sorted }
+        })
         .collect()
+}
+
+/// What goes after a sorted thought, before the link.
+const ARROW: &str = " \u{2192} [";
+
+/// The link after a sorted thought, and the thought before it.
+fn split_place(rest: &str) -> (&str, Option<Place>) {
+    let Some(inner) = rest.strip_suffix(">)") else { return (rest, None) };
+    let Some(open) = inner.rfind("](<") else { return (rest, None) };
+    let Some(arrow) = inner.get(..open).and_then(|before| before.rfind(ARROW)) else { return (rest, None) };
+    let destination = inner.get(open + 3..).unwrap_or_default();
+    let Some(place) = place_of(destination) else { return (rest, None) };
+    (rest.get(..arrow).unwrap_or_default().trim_end(), Some(place))
+}
+
+/// The note a link from a day leads to: `../../subjects/<subject>/<note>.md`.
+fn place_of(destination: &str) -> Option<Place> {
+    let path = destination.strip_prefix("../../")?.strip_prefix(crate::subject::DIR)?.strip_prefix('/')?;
+    let (subject, file) = path.split_once('/')?;
+    let (subject, file) = (decode(subject)?, decode(file)?);
+    let note = crate::subject::note_of(&file)?.to_owned();
+    crate::subject::check(&subject).ok()?;
+    Some(Place { subject, note })
+}
+
+/// A name as it is written in a link: `%` and `&` would be read as an escape or an entity.
+pub(crate) fn encode(name: &str) -> String {
+    name.replace('%', "%25").replace('&', "%26")
+}
+
+fn decode(written: &str) -> Option<String> {
+    let mut out = String::with_capacity(written.len());
+    let mut rest = written;
+    while let Some(at) = rest.find('%') {
+        out.push_str(rest.get(..at)?);
+        let code = rest.get(at..at + 3)?;
+        match code {
+            "%25" => out.push('%'),
+            "%26" => out.push('&'),
+            _ => return None,
+        }
+        rest = rest.get(at + 3..)?;
+    }
+    out.push_str(rest);
+    Some(out)
 }
 
 fn read_line(rest: &str) -> Thought {
@@ -294,4 +372,79 @@ pub fn add(text: &str, thought: &Thought) -> Option<(String, u64)> {
         out.push_str(nl);
     }
     Some((out, number))
+}
+
+/// Marks a thought of the speed list as sorted into a note, with a link to the note after it.
+/// The line stays, and everything else of the entry stays as it was.
+pub fn mark_sorted(text: &str, number: u64, place: &Place) -> Result<String, NotSorted> {
+    let body = crate::text::split_front_matter(text).1;
+    let head_len = text.len() - body.len();
+    let (from, to) = section(body).ok_or(NotSorted::NoThought)?;
+    let inside = body.get(from..to).unwrap_or_default();
+    let mut fences = Fences::default();
+    let mut offset = 0;
+    for line in inside.split_inclusive('\n') {
+        let content = line.trim_end_matches(['\n', '\r']);
+        if !fences.code(content)
+            && let Some((n, rest)) = numbered(content)
+            && n == number
+        {
+            if split_place(rest).1.is_some() {
+                return Err(NotSorted::AlreadySorted);
+            }
+            let at = head_len + from + offset + content.trim_end().len();
+            let label = format!("{} \u{203a} {}", place.subject, place.note).replace('[', "\\[").replace(']', "\\]");
+            let link = format!("{ARROW}{label}](<{}>)", link_to_note(place));
+            return Ok(format!("{}{link}{}", text.get(..at).unwrap_or_default(), text.get(at..).unwrap_or_default()));
+        }
+        offset += line.len();
+    }
+    Err(NotSorted::NoThought)
+}
+
+/// The link from a day to a note of a subject: both are two folders below the diary.
+pub fn link_to_note(place: &Place) -> String {
+    format!(
+        "../../{}/{}/{}",
+        crate::subject::DIR,
+        encode(&place.subject),
+        encode(&crate::subject::file_name(&place.note))
+    )
+}
+
+/// The line a sorted thought becomes in its note: a list item, with the day it came from as a
+/// link back to the day.
+pub fn note_line(thought: &Thought, date: chrono::NaiveDate) -> String {
+    let [year, month, file] = crate::layout::parts(date, diarycraft_model::Layout::Standard);
+    let mut line = String::from("- ");
+    if let Some(hint) = &thought.hint {
+        line.push_str(&format!("**{}** ", hint.replace('*', "")));
+    }
+    line.push_str(&one_line(&thought.text));
+    line.push_str(&format!(" ([{}](<../../{year}/{month}/{file}>))", date.format("%Y-%m-%d")));
+    line
+}
+
+/// The note a thought goes to when the owner names none: its hint, or its first words.
+pub fn note_name(thought: &Thought) -> String {
+    let source = thought.hint.as_deref().unwrap_or(&thought.text);
+    let safe: String = source
+        .chars()
+        .filter(|&c| !c.is_control() && !matches!(c, '/' | '\\' | ':' | '*' | '?' | '"' | '<' | '>' | '|' | '[' | ']'))
+        .collect();
+    let mut name = String::new();
+    for word in safe.split_whitespace().take(6) {
+        if name.chars().count() + word.chars().count() > 40 {
+            break;
+        }
+        if !name.is_empty() {
+            name.push(' ');
+        }
+        name.push_str(word);
+    }
+    let name = name.trim_matches('.').trim().to_owned();
+    match crate::subject::name(&name) {
+        Ok(name) if name != crate::subject::PP => name,
+        _ => HEADING.to_owned(),
+    }
 }

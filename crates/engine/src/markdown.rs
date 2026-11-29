@@ -385,15 +385,18 @@ fn web_address_end(s: &str, i: usize) -> usize {
 pub enum LinkTarget {
     /// A web page or an e-mail address, opened by the system.
     Web(String),
-    /// A file of the diary, as the names of the folders and the file from the entry's folder:
-    /// the attachments DiaryCraft links (`2026-11-24/foto.jpg`).
+    /// A file of the diary, as the names of the folders and the file from the diary's folder:
+    /// the attachments DiaryCraft links (`2026/11/2026-11-24/foto.jpg`), a day linked from a note
+    /// or a note linked from a day (`subjects/Garden/Roses.md`).
     Relative(Vec<String>),
 }
 
-/// Reads the destination of a link. Only `http`, `https` and `mailto` lead outside; a relative
-/// path leads to a file of the diary, and never above the entry's folder. Anything else (another
-/// scheme, an absolute path, `..`) leads nowhere.
-pub fn link_target(destination: &str) -> Option<LinkTarget> {
+/// Reads the destination of a link of a file in the folder `from` (its folders from the diary's
+/// folder: `["2026", "11"]` for a day, `["subjects", "Garden"]` for a note). Only `http`,
+/// `https` and `mailto` lead outside; a relative path leads to a file of the diary, and `..`
+/// never above the diary's folder. Anything else (another scheme, an absolute path, a path that
+/// climbs out) leads nowhere.
+pub fn link_target(destination: &str, from: &[String]) -> Option<LinkTarget> {
     let destination = destination.trim();
     if let Some((scheme, _)) = destination.split_once(':')
         && scheme.len() >= 2
@@ -408,16 +411,22 @@ pub fn link_target(destination: &str) -> Option<LinkTarget> {
     if path.is_empty() || path.starts_with(['/', '\\']) {
         return None;
     }
-    let mut parts = Vec::new();
+    let mut parts = from.to_vec();
+    let mut named = false;
     for part in path.split(['/', '\\']) {
         match part {
             "" | "." => {}
-            ".." => return None,
+            ".." => {
+                parts.pop()?;
+            }
             p if p.contains(['\0', ':']) => return None,
-            p => parts.push(p.to_owned()),
+            p => {
+                parts.push(p.to_owned());
+                named = true;
+            }
         }
     }
-    (!parts.is_empty()).then_some(LinkTarget::Relative(parts))
+    (named && !parts.is_empty()).then_some(LinkTarget::Relative(parts))
 }
 
 /// `%20` and the like; `None` when the result is not UTF-8.

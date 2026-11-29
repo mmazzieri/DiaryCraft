@@ -53,6 +53,17 @@ impl Lang {
             Error::BadName { name, reason } => format!("\"{name}\": {reason}"),
             Error::NoSubject(name) if it => format!("Il soggetto «{name}» non c'è"),
             Error::NoSubject(name) => format!("There is no subject \"{name}\""),
+            Error::NotSorted { number, reason: diarycraft_engine::speed_list::NotSorted::NoThought } if it => {
+                format!("La speed list non ha un pensiero numero {number}")
+            }
+            Error::NotSorted { number, reason: diarycraft_engine::speed_list::NotSorted::AlreadySorted } if it => {
+                format!("Il pensiero {number} è già stato smistato")
+            }
+            Error::NotSorted { number, reason } => format!("Thought {number}: {reason}"),
+            Error::DayChanged(_) if it => {
+                "Il giorno è cambiato sul disco da quando è stato letto: non è stato scritto nulla.".to_owned()
+            }
+            Error::DayChanged(_) => "The day changed on disk since it was read: nothing was written.".to_owned(),
         }
     }
 
@@ -165,6 +176,19 @@ pub struct Strings {
     pub pp_excludes: &'static str,
     pub subject_exists: &'static str,
     pub notes: &'static str,
+    pub thoughts: &'static str,
+    pub sort_open: &'static str,
+    pub sort_tip: &'static str,
+    pub sort_title: &'static str,
+    pub sort: &'static str,
+    pub subject: &'static str,
+    pub note: &'static str,
+    pub sort_note_hint: &'static str,
+    pub sort_no_subjects: &'static str,
+    pub thought_word: &'static str,
+    pub sorted_into: &'static str,
+    pub sort_locked: &'static str,
+    pub sort_note_unsaved: &'static str,
     /// Short dates in lists, as `chrono` formats them.
     pub short_date: &'static str,
     pub months: [&'static str; 12],
@@ -204,6 +228,19 @@ pub static IT: Strings = Strings {
     pp_excludes: "Cosa lascia fuori",
     subject_exists: "C'era già un soggetto con questo nome: è stato aperto",
     notes: "Note",
+    thoughts: "Pensieri del giorno",
+    sort_open: "Smista…",
+    sort_tip: "Sposta il pensiero in una nota di un soggetto. La riga resta nel giorno, con il collegamento alla nota; il giorno viene salvato.",
+    sort_title: "Smista il pensiero",
+    sort: "Smista",
+    subject: "Soggetto",
+    note: "Nota",
+    sort_note_hint: "Si crea se non c'è",
+    sort_no_subjects: "Il diario non ha ancora soggetti: creane uno nell'elenco a sinistra.",
+    thought_word: "Pensiero",
+    sorted_into: "smistato in",
+    sort_locked: "Prima risolvi il conflitto del giorno, poi smista.",
+    sort_note_unsaved: "La nota ha modifiche non salvate: salvala prima di smistarci un pensiero.",
     search_hint: "Cerca nel diario",
     capture_hint: "Pensiero veloce",
     capture_tip: "Invio lo aggiunge alla speed list di oggi. «spunto: testo» dà lo spunto (da una a tre parole), una @parola finale il soggetto.",
@@ -300,6 +337,19 @@ pub static EN: Strings = Strings {
     pp_excludes: "Leaves out",
     subject_exists: "A subject with this name was already there: it is open now",
     notes: "Notes",
+    thoughts: "Thoughts of the day",
+    sort_open: "Sort…",
+    sort_tip: "Moves the thought into a note of a subject. Its line stays in the day, with a link to the note; the day is saved.",
+    sort_title: "Sort the thought",
+    sort: "Sort",
+    subject: "Subject",
+    note: "Note",
+    sort_note_hint: "Made if it is not there",
+    sort_no_subjects: "The diary has no subjects yet: make one in the list on the left.",
+    thought_word: "Thought",
+    sorted_into: "sorted into",
+    sort_locked: "Settle the day's conflict first, then sort.",
+    sort_note_unsaved: "The note has unsaved changes: save it before sorting a thought into it.",
     search_hint: "Search the diary",
     capture_hint: "Quick thought",
     capture_tip: "Enter adds it to today's speed list. \"hint: text\" gives the hint (one to three words), a final @word the subject.",

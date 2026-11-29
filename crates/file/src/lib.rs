@@ -590,11 +590,12 @@ impl Diary {
         let created = note.base.is_none();
         // A thought the note holds already, from a try whose day could not be written, is not
         // added again: the day is marked and nothing else changes. The same words thought twice
-        // that day are two thoughts: the note has one line for each one sorted there before.
+        // that day are two thoughts: the note has one line for each one sorted there before. They
+        // are counted by the line they give, which leaves out an `@subject`.
         let in_note = note.text.lines().filter(|l| l.trim_end() == line).count();
         let sorted_before = speed_list::items(text)
             .iter()
-            .filter(|i| i.thought == item.thought)
+            .filter(|i| speed_list::note_line(&i.thought, loaded.date) == line)
             .filter(|i| {
                 i.sorted
                     .as_ref()

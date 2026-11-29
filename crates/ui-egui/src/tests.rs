@@ -94,3 +94,35 @@ fn a_new_shortcut_needs_a_modifier_and_a_key_the_system_knows() {
     let back: Prefs = serde_json::from_str(&serde_json::to_string(&chosen).unwrap()).unwrap();
     assert_eq!(back.shortcut, f5);
 }
+
+#[test]
+fn software_drawing_waits_longer_before_the_next_timed_repaint_and_has_no_animation_time() {
+    use crate::software::{SOFTWARE_MIN_WAIT, animation_time, capped};
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    for wanted in [ms(0), ms(50), ms(100), ms(249)] {
+        assert_eq!(capped(wanted, false), wanted);
+        assert_eq!(capped(wanted, true), SOFTWARE_MIN_WAIT);
+    }
+    for wanted in [ms(250), ms(1000)] {
+        assert_eq!((capped(wanted, false), capped(wanted, true)), (wanted, wanted));
+    }
+    assert_eq!((animation_time(false, 0.2), animation_time(true, 0.2)), (0.2, 0.0));
+}
+
+#[test]
+fn drawn_by_the_processor_the_page_is_looked_at_less_often_but_saved_on_time() {
+    use crate::software::{SOFTWARE_MIN_WAIT, idle_wait};
+    use std::time::Duration;
+    let ms = Duration::from_millis;
+    // With a graphics card, every half second as before, whatever is pending.
+    for save_in in [None, Some(ms(0)), Some(ms(300)), Some(ms(2000))] {
+        assert_eq!(idle_wait(false, save_in), ms(500));
+    }
+    // Without one, once a second when nothing is pending.
+    assert_eq!(idle_wait(true, None), ms(1000));
+    assert_eq!(idle_wait(true, Some(ms(2000))), ms(1000));
+    // A pending autosave is written when due, but never sooner than the shortest wait.
+    assert_eq!(idle_wait(true, Some(ms(700))), ms(700));
+    assert_eq!(idle_wait(true, Some(ms(0))), SOFTWARE_MIN_WAIT);
+}

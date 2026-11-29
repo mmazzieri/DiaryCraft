@@ -6,6 +6,7 @@ mod folders;
 mod hotkey;
 mod i18n;
 mod markdown;
+mod software;
 mod views;
 
 pub use app::DiaryCraftApp;

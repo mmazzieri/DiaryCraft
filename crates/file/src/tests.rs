@@ -531,4 +531,19 @@ mod sorting {
         let day = diary.read(d(2026, 11, 29)).unwrap();
         assert!(day.text.contains("(<../../subjects/Garden/Roses.MD>)"), "{}", day.text);
     }
+
+    #[test]
+    fn the_same_words_thought_twice_are_two_lines_of_the_note() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut diary = Diary::open(dir.path()).unwrap();
+        let loaded = diary.read(d(2026, 11, 29)).unwrap();
+        diary.save(&loaded, "## Speed list\n\n1. water the roses\n2. water the roses\n", "PC", "1").unwrap();
+        diary.create_subject("Garden", |n| ENGLISH.page(n)).unwrap();
+        for number in [1, 2] {
+            let day = diary.read(d(2026, 11, 29)).unwrap();
+            diary.sort_thought(&day, &day.text, sort(number, "Garden", Some("Roses")), "PC", "2").unwrap();
+        }
+        let note = fs::read_to_string(dir.path().join("subjects/Garden/Roses.md")).unwrap();
+        assert_eq!(note.matches("water the roses").count(), 2, "{note}");
+    }
 }

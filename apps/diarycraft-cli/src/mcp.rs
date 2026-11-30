@@ -18,7 +18,8 @@ before proposing a subject.";
 pub struct DiaryTools(pub Session);
 
 pub fn serve(session: Session) -> std::io::Result<()> {
-    let info = Info { name: "diarycraft", title: "DiaryCraft", version: env!("CARGO_PKG_VERSION"), max_line: MAX_LINE };
+    let info =
+        Info { name: "diarycraft", title: "DiaryCraft", version: env!("DIARYCRAFT_VERSION"), max_line: MAX_LINE };
     Server::new(info, DiaryTools(session)).serve(std::io::stdin().lock(), std::io::stdout().lock())
 }
 

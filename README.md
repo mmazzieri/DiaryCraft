@@ -18,7 +18,7 @@ Each [release](https://github.com/mmazzieri/DiaryCraft/releases) has these files
 | Fedora, openSUSE, RHEL | `diarycraft-<version>-linux-<arch>.rpm` |
 | Any Linux with glibc 2.35 or newer | `diarycraft-<version>-linux-<arch>.tar.gz` |
 
-`<arch>` is `x86_64` or `aarch64`. The MSI installs for the current user or for every user of the computer and adds DiaryCraft to the Start menu; the Linux packages add it to the applications menu. The Windows programs and the MSI are signed, with the publisher name "Open Source Developer Mauro Mazzieri"; SmartScreen may still ask for a confirmation the first time until the certificate is well known.
+`<arch>` is `x86_64` or `aarch64`. The MSI installs for the current user or for every user of the computer and adds DiaryCraft to the Start menu; the Linux packages add it to the applications menu. From 0.4.0 on, the Windows programs and the MSI are signed, with the publisher name "Open Source Developer Mauro Mazzieri"; SmartScreen may still ask for a confirmation the first time until the certificate is well known.
 
 On macOS, drag DiaryCraft to Applications. Until a release is signed with a Developer ID and notarized, macOS blocks it the first time because it cannot check it. On macOS 15 or newer, open it once, close the warning, then go to **System Settings › Privacy & Security** and choose **Open Anyway** next to DiaryCraft; on older versions, right-click it, choose **Open** and confirm. From Terminal, `xattr -dr com.apple.quarantine /Applications/DiaryCraft.app` does the same.
 
